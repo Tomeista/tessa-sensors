@@ -127,33 +127,35 @@ UQ method on the resulting maintenance decisions has not been studied.
   \caption{Pipeline (top) and per-stage evaluation (dashed).}
   \label{fig:method}
 \end{figure}
-All models share the same preprocessing code (Fig.~\ref{fig:method}), so differences
-between them come from the model alone. The TCN predicts mean and variance and is
+All models share one preprocessing pipeline (Fig.~\ref{fig:method}), so differences come
+from the model alone. The TCN predicts mean and variance and is
 trained with a Gaussian negative log-likelihood (NLL)~\cite{lakshminarayanan2017}; a deep ensemble
 combines several TCNs; MC dropout keeps dropout active at test time in a single TCN; split
-conformal prediction wraps any point predictor using residuals on held-out engines.
-Maintenance is triggered once the lower bound of the 90\,\% interval falls below a threshold~$\tau$.
-As failures cost far more than early maintenance, this policy is compared with one acting on the
-point estimate.
+conformal prediction wraps any point predictor using residuals on the calibration engines.
+For O3, an interval policy maintains once the lower bound of the 90\,\% interval falls below a
+threshold~$\tau$, a baseline once the point estimate does. Early maintenance costs $c_\mathrm{early}$
+per cycle of unused life ($c_\mathrm{early}\cdot\mathrm{RUL}_\mathrm{true}$), an unprevented
+failure costs $c_\mathrm{late}$; we test $c_\mathrm{late}/c_\mathrm{early}\in\{10,50,100\}$.
+$\tau$ is tuned separately per policy and ratio on the validation engines, so the interval policy
+cannot win just by being more cautious. As C-MAPSS test trajectories stop before failure, the
+simulation uses held-out run-to-failure training engines.
 
-TCNs capture long temporal context through dilated convolutions and are competitive with
-recurrent models~\cite{bai2018}; as they train in parallel, ensembles over four subsets and
-several seeds stay cheap. The UQ methods span several models (deep ensemble), one stochastic
-model (MC dropout) and model-agnostic calibration with a coverage guarantee
-(conformal~\cite{javanmardi2023conformal}).
+TCNs capture long context via dilated convolutions, rival recurrent models~\cite{bai2018}
+and train in parallel, so ensembles stay cheap. The UQ methods
+span several models (ensemble), one stochastic model (MC dropout) and model-agnostic
+calibration (conformal~\cite{javanmardi2023conformal}).
 
 % =====================================================================
 \section{Training \& Evaluation}
-We follow the standard protocol and official train/test split; validation and calibration engines are split off
-the training set by engine, not by window, to avoid leakage. Constant sensors are dropped and
-data is normalised per operating condition (training statistics only). Inputs are 30-cycle sliding
-windows; the RUL target is capped at 125 cycles~\cite{LI20181}. LightGBM uses quantile loss; the TCN
-uses Gaussian NLL, Adam and early stopping on validation loss. Deep ensembles combine 5--10 TCNs; MC dropout uses 100 forward passes; conformal intervals use the
-calibration engines. Hyperparameters are tuned on FD001 with a fixed budget and frozen for the other
-subsets. We report RMSE and NASA score~\cite{4711414} on the last test window per engine; coverage,
-interval width and a calibration curve over all test cycles; and maintenance cost of the
-simulated threshold policy. Results: mean\,$\pm$\,std over five seeds, with engine-level bootstrap
-confidence intervals.
+We use the official train/test split; validation, calibration and decision engines are split
+off the training set by engine (not by window) to avoid leakage. Constant
+sensors are dropped and data is normalised per operating condition (training statistics only). Inputs
+are 30-cycle sliding windows; RUL is capped at 125 cycles~\cite{LI20181}. LightGBM uses
+quantile loss; the TCN uses Adam with early stopping; MC dropout uses 100 forward
+passes. Hyperparameters are tuned on FD001 with a fixed budget and frozen for
+FD002--004. We report RMSE and NASA score~\cite{4711414} on the last test window per engine; coverage,
+interval width and a calibration curve over all test cycles; and the cost of both tuned
+policies on the decision engines. Results: mean\,$\pm$\,std over five seeds, engine-level bootstrap CIs.
 % =====================================================================
 \section{Reproducibility \& Deployment}
 Code: \url{https://github.com/Tomeista/tessa-sensors} (pinned dependencies, fixed seeds);
