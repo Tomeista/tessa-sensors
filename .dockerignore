@@ -1,7 +1,10 @@
-.git
-.venv
-data/raw
-results
-notebooks
-tests
+# Allow-list: the image only gets what the API needs (no data, results, venv, git history).
+*
+!pyproject.toml
+!uv.lock
+!.python-version
+!src/
+!serve/
+!artifacts/tcn_ensemble/
 **/__pycache__
+**/*.pyc

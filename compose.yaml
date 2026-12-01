@@ -1,0 +1,17 @@
+# docker compose up --build    -> API on http://localhost:8000 (docs at /docs)
+# Other subset: RUL_ARTIFACT=artifacts/tcn_ensemble/FD004 docker compose up
+services:
+  api:
+    build:
+      context: .
+      dockerfile: serve/Dockerfile
+    image: ie-rul:latest
+    ports:
+      - "8000:8000"
+    environment:
+      RUL_ARTIFACT: ${RUL_ARTIFACT:-artifacts/tcn_ensemble/FD001}
+      TORCH_NUM_THREADS: "2"
+    # Uncomment to serve freshly retrained models without rebuilding the image:
+    # volumes:
+    #   - ./artifacts:/app/artifacts:ro
+    restart: unless-stopped

@@ -225,4 +225,7 @@ __marimo__/
 # Project: raw data, experiment outputs and trained models are reproducible, not versioned
 data/raw/
 results/
-artifacts/
+artifacts/*
+# exception: the served models (~2.5 MB) are versioned so the Docker image builds from a fresh clone
+!artifacts/tcn_ensemble/
+logs/

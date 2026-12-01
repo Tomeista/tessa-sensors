@@ -109,14 +109,31 @@ All variants come from the same trained networks, so differences are due to the 
 
 ## Deployment (`serve/`)
 
+The trained TCN ensembles for FD001–FD004 are versioned in `artifacts/tcn_ensemble/` (~2.5 MB), so the
+service runs straight from a fresh clone, with or without Docker:
+
 ```bash
-uv run python -m src.run configs/tcn_ensemble.yaml --subsets FD001 --seeds 0   # writes artifacts/tcn_ensemble/FD001/
-uv run uvicorn serve.app:app --port 8000                                        # docs at http://localhost:8000/docs
-docker build -f serve/Dockerfile -t ie-rul . && docker run -p 8000:8000 ie-rul
+docker compose up --build                     # Docker: API on http://localhost:8000, docs at /docs
+uv run uvicorn serve.app:app --port 8000      # without Docker, same service
+
+curl -X POST localhost:8000/predict -H "Content-Type: application/json" -d @serve/example_request.json
+# -> {"rul": ..., "lower": ..., "upper": ..., "level": 0.9, "sigma": ..., "method": "deep ensemble + ..."}
 ```
 
-`POST /predict` with `{"rows": [[op1, op2, op3, s1, ..., s21], ...], "level": 0.9}` (one engine's history,
-oldest cycle first) returns the RUL, a calibrated interval (deep ensemble + normalised conformal) and σ.
+| Endpoint | |
+|---|---|
+| `POST /predict` | `{"rows": [[op1, op2, op3, s1, ..., s21], ...], "level": 0.9}`: one engine's history, oldest cycle first. Returns RUL, calibrated interval (deep ensemble + normalised conformal) and σ. `serve/example_request.json` is FD001 test engine 1 (true RUL 112). |
+| `GET /health` | 200 + model info when the model is loaded, 503 otherwise (used by the Docker healthcheck) |
+| `GET /docs` | interactive OpenAPI docs |
+
+- **Choosing the model:** `RUL_ARTIFACT=artifacts/tcn_ensemble/FD004 docker compose up` (default FD001).
+- **New models:** retrain with `uv run python -m src.run configs/tcn_ensemble.yaml` (overwrites
+  `artifacts/tcn_ensemble/`), then rebuild, or mount `./artifacts` as a volume (commented out in `compose.yaml`).
+- **Image** (`serve/Dockerfile`): multi-stage build on `python:3.12-slim`; uv installs exactly the versions in
+  `uv.lock` (CPU-only PyTorch, x86_64 and arm64/Apple Silicon); runs as a non-root user; healthcheck on `/health`.
+  Only code, lockfile and model bundles go into the image (`.dockerignore` is an allow-list).
+- **CI** (`.github/workflows/ci.yml`): every push runs the unit tests, builds the image, starts it, waits for the
+  healthcheck and sends `example_request.json` to `/predict`.
 
 ## Repository layout and workstreams
 
@@ -127,12 +144,7 @@ oldest cycle first) returns the RUL, a calibrated interval (deep ensemble + norm
 | `src/models/` | GBM, TCN, LSTM, training loop | Modelling |
 | `src/uq.py` | ensembles, MC dropout, conformal, CQR | Uncertainty |
 | `src/evaluate.py`, `src/decision.py` | metrics, maintenance cost | Evaluation & decision |
-| `src/run.py`, `src/artifact.py`, `serve/`, `tests/`, README | experiment runner, deployment, reproducibility | Reproducibility & paper |
+| `src/run.py`, `src/artifact.py`, `serve/`, `compose.yaml`, `.github/`, `tests/`, README | experiment runner, deployment, CI, reproducibility | Reproducibility & paper |
+| `artifacts/tcn_ensemble/` | served model bundles (5 TCNs + preprocessor + conformal quantiles per subset) | Reproducibility & paper |
 | `notebooks/` | exploration only, no result may depend on it | everyone |
 
-## Use of AI tools (log for the paper's AI usage statement)
-
-| Date | Tool | Used for | Review status |
-|---|---|---|---|
-| 2026-11-15 | Claude | brainstorming the project concept | draft for group discussion |
-| 2026-11-18 | Claude Code | initial pipeline code (data, models, UQ, evaluation, serving, tests) | to be reviewed |

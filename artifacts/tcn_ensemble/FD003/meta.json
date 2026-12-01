@@ -1,0 +1,24 @@
+{
+  "subset": "FD003",
+  "method": "deep ensemble + normalised split conformal",
+  "model": {
+    "type": "tcn",
+    "channels": [
+      32,
+      32,
+      32,
+      32
+    ],
+    "kernel_size": 3,
+    "dropout": 0.2
+  },
+  "window": 30,
+  "y_scale": 125.0,
+  "n_features": 14,
+  "conformal_q": {
+    "0.5": 0.5777514393806666,
+    "0.8": 0.9902217119634097,
+    "0.9": 1.4461696130089168,
+    "0.95": 2.027272480482208
+  }
+}
