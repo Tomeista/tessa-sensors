@@ -8,8 +8,9 @@
 Every config is merged on top of configs/base.yaml. Outputs go to results/<name>/:
     runs.csv        one row per (subset, seed, method) with all metrics
     summary.md      mean +- std over seeds for the `report` columns (paste into the paper)
+    decision.md     O3: tuned tau and maintenance cost per policy and cost ratio (mean +- std over seeds)
     summary.csv     mean and std of every metric
-    predictions/    per-engine test predictions and intervals
+    predictions/    per-engine test predictions and intervals; *_dec.csv: every cycle of the decision engines
     config.yaml     the fully resolved config, meta.json: package versions + git commit
 """
 from __future__ import annotations
@@ -78,7 +79,9 @@ def load_config(path, overrides=(), name=None, subsets=None, seeds=None, smoke=F
     return cfg
 
 
-# --- model runners: each returns ({method: Prediction}, {method: extra metrics}, artifact) ----
+# --- model runners: each fits once and returns (predict, artifact) ---------------------------
+# predict(X) -> ({method: Prediction}, {method: extra metrics}); it is applied to the test, validation
+# and decision engines, so every UQ method is scored on all of them with the same fitted models.
 
 def run_neural(data, cfg, seed):
     import torch
@@ -97,23 +100,25 @@ def run_neural(data, cfg, seed):
         members.append(model)
 
     single = members[0]
-    mu_1, sigma_1 = single.predict_dist(data.test.X)
     cal_mu_1, _ = single.predict_dist(data.cal.X)
-    mu_mc, sigma_mc, _ = uq.mc_dropout(single, data.test.X, cfg["uq"]["mc_samples"])
-    mu_e, sigma_e, epistemic = uq.ensemble(members, data.test.X)
     cal_mu_e, cal_sigma_e, _ = uq.ensemble(members, data.cal.X)
     q_abs = uq.calibrate(data.cal.y, cal_mu_1, 1.0, levels)
     q_norm = uq.calibrate(data.cal.y, cal_mu_e, cal_sigma_e, levels)
 
-    preds = {
-        "gaussian": uq.gaussian_prediction(mu_1, sigma_1, levels),  # one network, aleatoric only
-        "mc_dropout": uq.gaussian_prediction(mu_mc, sigma_mc, levels),  # same network, dropout at test time
-        "ensemble": uq.gaussian_prediction(mu_e, sigma_e, levels),  # deep ensemble (aleatoric + epistemic)
-        "conformal": uq.conformal_prediction(mu_1, 1.0, q_abs),  # split conformal on |residual|
-        "ensemble_conformal": uq.conformal_prediction(mu_e, sigma_e, q_norm),  # normalised conformal
-    }
-    extra = {"ensemble": {"epistemic_share": float(np.mean(epistemic / sigma_e**2))}}
-    return preds, extra, (members, q_norm)
+    def predict(X):
+        mu_1, sigma_1 = single.predict_dist(X)
+        mu_mc, sigma_mc, _ = uq.mc_dropout(single, X, cfg["uq"]["mc_samples"])
+        mu_e, sigma_e, epistemic = uq.ensemble(members, X)
+        preds = {
+            "gaussian": uq.gaussian_prediction(mu_1, sigma_1, levels),  # one network, aleatoric only
+            "mc_dropout": uq.gaussian_prediction(mu_mc, sigma_mc, levels),  # same network, dropout at test time
+            "ensemble": uq.gaussian_prediction(mu_e, sigma_e, levels),  # deep ensemble (aleatoric + epistemic)
+            "conformal": uq.conformal_prediction(mu_1, 1.0, q_abs),  # split conformal on |residual|
+            "ensemble_conformal": uq.conformal_prediction(mu_e, sigma_e, q_norm),  # normalised conformal
+        }
+        return preds, {"ensemble": {"epistemic_share": float(np.mean(epistemic / sigma_e**2))}}
+
+    return predict, (members, q_norm)
 
 
 def run_gbm(data, cfg, seed):
@@ -122,14 +127,18 @@ def run_gbm(data, cfg, seed):
     levels = cfg["uq"]["levels"]
     params = {k: v for k, v in cfg["model"].items() if k != "type"}
     model = GBMQuantile(levels, seed=seed, **params).fit(data.train.X, data.train.y, data.val.X, data.val.y)
-    point, bounds = model.predict(data.test.X)
     cal_point, cal_bounds = model.predict(data.cal.X)
-    preds = {
-        "quantile": uq.quantile_prediction(point, bounds),  # raw quantile regression
-        "cqr": uq.cqr(data.cal.y, cal_bounds, point, bounds),  # conformalised quantile regression
-        "conformal": uq.conformal_prediction(point, 1.0, uq.calibrate(data.cal.y, cal_point, 1.0, levels)),
-    }
-    return preds, {}, None
+    q_abs = uq.calibrate(data.cal.y, cal_point, 1.0, levels)
+
+    def predict(X):
+        point, bounds = model.predict(X)
+        return {
+            "quantile": uq.quantile_prediction(point, bounds),  # raw quantile regression
+            "cqr": uq.cqr(data.cal.y, cal_bounds, point, bounds),  # conformalised quantile regression
+            "conformal": uq.conformal_prediction(point, 1.0, q_abs),
+        }, {}
+
+    return predict, None
 
 
 RUNNERS = {"gbm": run_gbm, "tcn": run_neural, "lstm": run_neural}
@@ -221,17 +230,27 @@ def main(argv=None) -> None:
             print(f"[{cfg['name']}] {subset} seed={seed}")
             data = build_dataset(subset, seed=seed, **data_cfg)
             print(f"    windows: train {len(data.train)}, val {len(data.val)}, cal {len(data.cal)}, "
-                  f"test {len(data.test)} engines, {data.n_features} features")
-            preds, extra, artifact = runner(data, cfg, seed)
+                  f"dec {len(data.dec)}, test {len(data.test)} engines, {data.n_features} features")
+            predict, artifact = runner(data, cfg, seed)
+            preds, extra = predict(data.test.X)
+            val_preds, _ = predict(data.val.X)
+            dec_preds, _ = predict(data.dec.X)
+            ratios = cfg["decision"]["ratios"]
             for method, pred in preds.items():
                 rows.append({"subset": subset, "seed": seed, "method": method,
                              **evaluate_prediction(data.test.y, pred, rul_raw=data.test.rul),
-                             **decision_metrics(data.test.rul, pred, **cfg["decision"]),
+                             **decision_metrics(data.val, val_preds[method], data.dec, dec_preds[method],
+                                                **cfg["decision"]),
                              **extra.get(method, {})})
                 save_predictions(out / "predictions" / f"{subset}_seed{seed}_{method}.csv", data.test, pred)
+                save_predictions(out / "predictions" / f"{subset}_seed{seed}_{method}_dec.csv", data.dec,
+                                 dec_preds[method])
                 r = rows[-1]
+                costs = "  ".join(f"r{q:g} {r[f'cost_point_r{q:g}']:5.1f}/{r[f'cost_lo90_r{q:g}']:5.1f}"
+                                  for q in ratios if f"cost_lo90_r{q:g}" in r)
                 print(f"    {method:<20} RMSE {r['rmse']:6.2f}  NASA {r['nasa']:8.1f}  "
-                      f"cov90 {r.get('cov90', float('nan')):.2f}  width90 {r.get('width90', float('nan')):6.1f}")
+                      f"cov90 {r.get('cov90', float('nan')):.2f}  width90 {r.get('width90', float('nan')):6.1f}  "
+                      f"cost point/lo90 {costs}")
             if artifact and cfg.get("save_artifact") and seed == cfg["seeds"][0]:
                 from .artifact import save_bundle
 
@@ -245,7 +264,16 @@ def main(argv=None) -> None:
     full.to_csv(out / "summary.csv")
     md = markdown(table)
     (out / "summary.md").write_text(md + "\n", encoding="utf-8")
-    print(f"\n{md}\n\nresults written to {out}")
+    _, decision_table = summarize(pd.DataFrame(rows), decision_report(cfg["decision"]))
+    decision_md = markdown(decision_table)
+    (out / "decision.md").write_text(decision_md + "\n", encoding="utf-8")
+    print(f"\n{md}\n\n{decision_md}\n\nresults written to {out}")
+
+
+def decision_report(dcfg: dict) -> list[str]:
+    """Columns of decision.md: tuned tau and cost of every policy for every cost ratio (O3 table)."""
+    names = ["point", *(f"lo{level_tag(lv)}" for lv in dcfg["levels"])]
+    return [f"{key}_{name}_r{ratio:g}" for ratio in dcfg["ratios"] for key in ("cost", "tau") for name in names]
 
 
 if __name__ == "__main__":

@@ -10,7 +10,10 @@ are identical for all models (fair comparison). Design decisions:
   found with k-means on the 3 operating settings. Statistics are fitted on the
   training engines only (no leakage from validation, calibration or test).
 * Splits are made by engine, never by window: an engine's windows are all in one split.
-  train  -> fit models,  val -> early stopping,  cal -> conformal calibration.
+  train -> fit models,  val -> early stopping and tuning the decision threshold,
+  cal -> conformal calibration,  dec -> maintenance-decision simulation.
+  val and dec keep every window of their run-to-failure engines, so a maintenance policy
+  can be simulated cycle by cycle (C-MAPSS test engines stop before failure).
 * Test protocol: one window per test engine, ending at its last observed cycle.
 """
 from __future__ import annotations
@@ -149,11 +152,12 @@ def make_windows(X: np.ndarray, df: pd.DataFrame, window: int, rul_cap: float | 
     return Windows(np.concatenate(xs).astype(np.float32), y, rul, units[ends], cycles[ends])
 
 
-def split_units(units, val_frac: float, cal_frac: float, seed: int):
-    """Random engine-level split -> (train_units, val_units, cal_units)."""
+def split_units(units, val_frac: float, cal_frac: float, dec_frac: float, seed: int):
+    """Random engine-level split -> (train_units, val_units, cal_units, dec_units)."""
     u = np.random.default_rng(seed).permutation(np.unique(units))
-    n_val, n_cal = round(val_frac * len(u)), round(cal_frac * len(u))
-    return u[n_val + n_cal:], u[:n_val], u[n_val:n_val + n_cal]
+    n_val, n_cal, n_dec = (round(f * len(u)) for f in (val_frac, cal_frac, dec_frac))
+    a, b, c = n_val, n_val + n_cal, n_val + n_cal + n_dec
+    return u[c:], u[:a], u[a:b], u[b:c]
 
 
 @dataclass
@@ -162,6 +166,7 @@ class CMAPSSData:
     train: Windows
     val: Windows
     cal: Windows
+    dec: Windows  # held-out run-to-failure engines for the maintenance-decision simulation
     test: Windows  # last window per test engine (official protocol)
     test_all: Windows  # every window of every test engine (trajectory plots)
     preprocessor: Preprocessor
@@ -176,11 +181,11 @@ class CMAPSSData:
 def build_dataset(subset: str = "FD001", window: int = 30, rul_cap: float | None = 125,
                   normalization: str = "condition", scaler: str = "zscore", sensors="default",
                   condition_features: bool = True, val_frac: float = 0.15, cal_frac: float = 0.15,
-                  cap_test: bool = True, seed: int = 0, raw_dir: Path = RAW_DIR) -> CMAPSSData:
+                  dec_frac: float = 0.15, cap_test: bool = True, seed: int = 0, raw_dir: Path = RAW_DIR) -> CMAPSSData:
     if subset not in SUBSETS:
         raise ValueError(f"subset must be one of {SUBSETS}")
     train_df, test_df = load_raw(subset, raw_dir)
-    tr_units, val_units, cal_units = split_units(train_df["unit"], val_frac, cal_frac, seed)
+    tr_units, val_units, cal_units, dec_units = split_units(train_df["unit"], val_frac, cal_frac, dec_frac, seed)
     sensor_list = {"default": SENSORS_14, "all": SENSORS_ALL}.get(sensors, sensors) if isinstance(sensors, str) else sensors
     pre = Preprocessor(N_CONDITIONS[subset], normalization, scaler, list(sensor_list), condition_features)
     pre.fit(train_df[train_df["unit"].isin(tr_units)])
@@ -196,6 +201,7 @@ def build_dataset(subset: str = "FD001", window: int = 30, rul_cap: float | None
         train=windows(train_df, tr_units),
         val=windows(train_df, val_units),
         cal=windows(train_df, cal_units, cap=eval_cap),
+        dec=windows(train_df, dec_units),
         test=windows(test_df, cap=eval_cap, last_only=True),
         test_all=windows(test_df, cap=eval_cap),
         preprocessor=pre,

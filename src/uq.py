@@ -1,7 +1,9 @@
 """Uncertainty quantification: Gaussian intervals, MC dropout, deep ensembles, split conformal, CQR.
 
 All methods return a `Prediction` so `evaluate.py` can score them the same way.
-Intervals are clipped at 0 because RUL cannot be negative.
+Intervals are clipped at 0 because RUL cannot be negative. The unclipped bounds are kept in
+`Prediction.raw_intervals` for the maintenance decision: a lower bound clipped at 0 can no longer tell
+"failure in 5 cycles" from "failure in 20 cycles", which would cripple the interval policy.
 """
 from __future__ import annotations
 
@@ -17,6 +19,12 @@ class Prediction:
     intervals: dict[float, tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)  # level -> (lo, hi)
     mu: np.ndarray | None = None  # only for Gaussian predictive distributions (enables NLL / CRPS)
     sigma: np.ndarray | None = None
+    raw_intervals: dict[float, tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)  # unclipped
+
+
+def _make(point, raw: dict, **kwargs) -> Prediction:
+    return Prediction(point=point, intervals={lv: _clip(lo, hi) for lv, (lo, hi) in raw.items()},
+                      raw_intervals=raw, **kwargs)
 
 
 def _clip(lo, hi):
@@ -24,11 +32,11 @@ def _clip(lo, hi):
 
 
 def gaussian_prediction(mu, sigma, levels) -> Prediction:
-    intervals = {}
+    raw = {}
     for lv in levels:
         z = norm.ppf(0.5 + lv / 2)
-        intervals[lv] = _clip(mu - z * sigma, mu + z * sigma)
-    return Prediction(point=mu, intervals=intervals, mu=mu, sigma=sigma)
+        raw[lv] = (mu - z * sigma, mu + z * sigma)
+    return _make(mu, raw, mu=mu, sigma=sigma)
 
 
 def combine_gaussians(mus: np.ndarray, sigmas: np.ndarray):
@@ -73,19 +81,18 @@ def calibrate(cal_y, cal_center, cal_scale, levels) -> dict[float, float]:
 
 
 def conformal_prediction(center, scale, qs: dict[float, float]) -> Prediction:
-    intervals = {lv: _clip(center - q * scale, center + q * scale) for lv, q in qs.items()}
-    return Prediction(point=center, intervals=intervals)
+    return _make(center, {lv: (center - q * scale, center + q * scale) for lv, q in qs.items()})
 
 
 def cqr(cal_y, cal_bounds: dict, point, bounds: dict) -> Prediction:
     """Conformalized quantile regression (Romano et al., 2019) for quantile models such as the GBM."""
-    intervals = {}
+    raw = {}
     for lv, (cal_lo, cal_hi) in cal_bounds.items():
         q = conformal_quantile(np.maximum(cal_lo - cal_y, cal_y - cal_hi), lv)
         lo, hi = bounds[lv]
-        intervals[lv] = _clip(lo - q, hi + q)
-    return Prediction(point=point, intervals=intervals)
+        raw[lv] = (lo - q, hi + q)
+    return _make(point, raw)
 
 
 def quantile_prediction(point, bounds: dict) -> Prediction:
-    return Prediction(point=point, intervals={lv: _clip(lo, hi) for lv, (lo, hi) in bounds.items()})
+    return _make(point, dict(bounds))

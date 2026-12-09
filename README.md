@@ -29,7 +29,8 @@ One command per results table. Each run covers FD001–FD004 × 3 seeds:
 | TCN deep ensemble (main) | `uv run python -m src.run configs/tcn_ensemble.yaml` | ~6–7 h (FD001: ~17 min per seed; FD002/FD004 are ~3× larger) |
 | LSTM challenger | `uv run python -m src.run configs/lstm_ensemble.yaml` | similar to TCN |
 
-Outputs in `results/<name>/`: `summary.md` (mean ± std over seeds, ready for the paper), `runs.csv` (every
+Outputs in `results/<name>/`: `summary.md` (mean ± std over seeds, ready for the paper), `decision.md` (O3: tuned
+τ and maintenance cost per policy and cost ratio), `runs.csv` (every
 metric per subset/seed/method), `summary.csv`, per-engine predictions, the fully resolved `config.yaml` and
 `meta.json` (package versions + git commit). Useful flags: `--subsets FD001`, `--seeds 0`, `--name`,
 `--threads N`, `--set key=value`. Long runs can be split across machines or terminals by subset.
@@ -59,8 +60,9 @@ data/download.py -> src/data.py -> src/models/ -> src/uq.py -> src/evaluate.py, 
   3 operating settings; those subsets also get the condition one-hot as input. Fitted on training engines only.
 - **Windows:** 30 cycles, stride 1, label = RUL at the window's last cycle. Test engines shorter than 30 cycles
   are front-padded with their first row.
-- **Splits by engine, never by window:** 70 % train / 15 % validation (early stopping) / 15 % calibration
-  (conformal). The split changes with the seed, so mean ± std covers split variance too.
+- **Splits by engine, never by window:** 55 % train / 15 % validation (early stopping, decision threshold τ) /
+  15 % calibration (conformal) / 15 % decision engines (maintenance simulation). The split changes with the seed,
+  so mean ± std covers split variance too.
 - **Test protocol:** one window per test engine, ending at its last observed cycle (official `RUL_FD00x.txt`).
 
 ### Models (`src/models/`)
@@ -92,15 +94,23 @@ All variants come from the same trained networks, so differences are due to the 
 - **Point:** RMSE, MAE, NASA score (sum over engines; late predictions are penalised harder than early ones).
 - **Intervals** at 50/80/90/95 %: coverage (`cov90` should be ≈ 0.90), mean width, Winkler interval score,
   calibration error (mean |coverage − level|), NLL and CRPS for the Gaussian methods.
-- **Decision:** snapshot maintenance policy, "maintain now if the statistic ≤ 20 cycles", with the point
-  prediction (`cost_point`) or a lower interval bound (`cost_lo90`, ...) as statistic. Costs: planned
-  maintenance 1, failure 10, wasted life 0.01 per cycle; `cost_oracle` uses the true RUL. All in `configs/base.yaml`.
+- **Decision (O3):** each run-to-failure engine is followed cycle by cycle and maintained the first time the
+  statistic drops below τ: the point prediction (`point`, baseline) or the lower bound of the 90 % interval
+  (`lo90`). Maintenance with r cycles of life left costs c_early · r; a failure (never maintained, or only at the
+  failure cycle) costs c_late, with c_late / c_early ∈ {10, 50, 100}. τ is tuned per method, policy and ratio on
+  the validation engines and the tuned policy is scored on the held-out decision engines, so the interval policy
+  cannot win just by being more cautious. Lower bounds are used unclipped for this (a bound clipped at 0 cannot
+  express "earlier than τ"), so τ may be negative. Columns: `cost_lo90_r50`, `tau_point_r10`, `fail_*`
+  (share of failed engines), `unused_*` (mean unused cycles). Settings in `configs/base.yaml` → `decision`.
 
 ### Known caveats (for the uncertainty and evaluation workstreams)
 
+- Decision costs are noisy: FD001/FD003 have only 15 decision engines per seed, and one failure more or less
+  moves the mean cost by c_late / 15. Compare policies within a seed (same engines) before comparing means, and
+  prefer more seeds or engine-level bootstrap intervals for the paper.
 - Conformal calibration uses all windows of the calibration engines. Windows of one engine are correlated and
   are not distributed exactly like the test engines' last windows, so the coverage guarantee is approximate.
-- Deep models train on 70 % of the training engines (the rest is validation/calibration), so RMSEs are slightly
+- Deep models train on 55 % of the training engines (the rest is validation/calibration/decision), so RMSEs are
   worse than in papers that train on all engines. The comparison between our models stays fair.
 - Capped target vs. CQR: many calibration windows have true RUL = 125 = the upper quantile prediction, so their
   CQR score is exactly 0. If more than 10 % of the scores are 0, the 90 % correction is 0 and CQR returns the raw
