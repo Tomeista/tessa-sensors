@@ -158,9 +158,6 @@ RUL_INTERVAL=95 docker compose up             # 95 % intervals by default (90 | 
 - **Image** (`serve/Dockerfile`): multi-stage build on `python:3.12-slim`; uv installs exactly the versions in
   `uv.lock` (CPU-only PyTorch, x86_64 and arm64/Apple Silicon); runs as a non-root user; healthcheck on `/health`.
   Only code and lockfile go into the image (`.dockerignore` is an allow-list); models are mounted at runtime.
-- **CI** (`.github/workflows/ci.yml`): every push runs the unit tests (the API tests are skipped there: no trained
-  model), trains a throwaway 2-epoch smoke model, builds the image, starts it with that model mounted, waits for
-  the healthcheck and sends `example_request.json` to `/predict`.
 
 ## Repository layout and workstreams
 
@@ -171,7 +168,7 @@ RUL_INTERVAL=95 docker compose up             # 95 % intervals by default (90 | 
 | `src/models/` | GBM, TCN, LSTM, training loop | Modelling |
 | `src/uq.py` | ensembles, MC dropout, conformal, CQR | Uncertainty |
 | `src/evaluate.py`, `src/decision.py` | metrics, maintenance cost | Evaluation & decision |
-| `src/run.py`, `src/artifact.py`, `serve/`, `compose.yaml`, `.github/`, `tests/`, README | experiment runner, deployment, CI, reproducibility | Reproducibility & paper |
+| `src/run.py`, `src/artifact.py`, `serve/`, `compose.yaml`, `tests/`, README | experiment runner, deployment, reproducibility | Reproducibility & paper |
 | `artifacts/tcn_ensemble/` | served model bundles (5 TCNs + preprocessor + conformal quantiles per subset), git-ignored: train them | Reproducibility & paper |
 | `notebooks/` | exploration only, no result may depend on it | everyone |
 
