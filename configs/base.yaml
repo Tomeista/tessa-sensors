@@ -1,0 +1,47 @@
+# Shared settings for every experiment. Experiment configs only override what differs.
+# Everything under `data` defines the benchmark for ALL models - change it only as a group decision
+# (or explicitly as an ablation via --set / a separate config).
+
+seeds: [0, 1, 2]
+
+# Confidence level of the main prediction interval, in percent: 90 | 95 | 99 (or --interval on the command line).
+# It selects the interval of the decision policy (lo90 / lo95 / lo99) and the interval columns of summary.md.
+interval: 90
+
+data:
+  subsets: [FD001, FD002, FD003, FD004]
+  window: 30                # cycles per input window
+  rul_cap: 125              # piecewise-linear target: RUL capped at 125 cycles
+  cap_test: true            # cap the test target too (common in the literature); rmse_uncapped is reported as well
+  normalization: condition  # condition (per operating condition, needed for FD002/FD004) | global
+  scaler: zscore            # zscore | minmax
+  sensors: default          # default (14 informative sensors) | all (21) | explicit list
+  condition_features: true  # one-hot operating condition as extra input (FD002/FD004 only)
+  val_frac: 0.15            # share of training engines for early stopping
+  cal_frac: 0.15            # share of training engines for conformal calibration
+  dec_frac: 0.15            # share of training engines for the maintenance-decision simulation (O3)
+
+train:                      # deep models only
+  lr: 0.001
+  batch_size: 256
+  epochs: 100
+  patience: 10              # early stopping on the validation engines
+  beta: 0.5                 # beta-NLL (Seitzer et al., 2022); 0 = plain Gaussian NLL
+  monitor: nll              # early-stopping criterion: nll | rmse
+
+uq:
+  levels: [0.5, 0.8, 0.9, 0.95, 0.99]   # all levels computed (cal_err averages over them); must contain `interval`
+  ensemble_size: 5
+  mc_samples: 50
+
+decision:                   # threshold policy "maintain once statistic < tau", see src/decision.py
+  ratios: [10, 50, 100]     # c_late / c_early: cost of a failure in cycles of unused life
+  c_early: 1.0              # per cycle of remaining life thrown away
+  tau_min: -100             # tau is tuned on the validation engines over tau_min, ..., tau_max;
+  tau_max: 150              #   negative: lower bounds are used unclipped (uq.Prediction.raw_intervals)
+  tau_step: 1
+
+# columns of results/<name>/summary.md; {i} is replaced by the interval level (e.g. cov{i} -> cov95)
+report: [rmse, nasa, "cov{i}", "width{i}", "winkler{i}", cal_err, cost_point_r50, "cost_lo{i}_r50"]
+
+save_artifact: false        # save the first seed's ensemble to artifacts/<name>/<subset>/ for serving

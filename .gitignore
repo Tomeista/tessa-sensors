@@ -557,3 +557,16 @@ auto/*
 # option is specified. Footnotes are the stored in a file with suffix Notes.bib.
 # Uncomment the next line to have this generated file ignored.
 #*Notes.bib
+
+# Project: raw data, experiment outputs and trained models are reproducible, not versioned
+data/raw/
+results/
+# trained models are never versioned (train them with src.run, see README "Deployment")
+artifacts/
+*.pt
+*.pth
+*.ckpt
+*.joblib
+*.onnx
+*.safetensors
+logs/
