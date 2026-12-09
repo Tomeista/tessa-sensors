@@ -58,11 +58,19 @@ def set_value(cfg: dict, assignment: str) -> None:
     node[leaf] = yaml.safe_load(raw)
 
 
-def load_config(path, overrides=(), name=None, subsets=None, seeds=None, smoke=False) -> dict:
+INTERVALS = (90, 95, 99)  # selectable confidence levels of the main interval, in percent
+
+
+def load_config(path, overrides=(), name=None, subsets=None, seeds=None, smoke=False, interval=None) -> dict:
     cfg = deep_update(yaml.safe_load(BASE_CONFIG.read_text()), yaml.safe_load(Path(path).read_text()))
     cfg["name"] = name or cfg.get("name") or Path(path).stem
     for assignment in overrides:
         set_value(cfg, assignment)
+    if interval is not None:
+        cfg["interval"] = interval
+        if not name:
+            cfg["name"] += f"_ci{interval}"  # keep results of different levels apart
+    set_interval(cfg)
     if subsets:
         cfg["data"]["subsets"] = list(subsets)
     if seeds:
@@ -77,6 +85,22 @@ def load_config(path, overrides=(), name=None, subsets=None, seeds=None, smoke=F
         if cfg["model"]["type"] == "gbm":
             cfg["model"]["n_estimators"] = 30
     return cfg
+
+
+def set_interval(cfg: dict) -> None:
+    """Validate `interval`, make sure its level is computed, and fill it into the report columns."""
+    interval = cfg.get("interval", 90)
+    if interval not in INTERVALS:
+        raise ValueError(f"interval must be one of {INTERVALS} (percent), got {interval!r}")
+    level = interval / 100
+    if not any(np.isclose(level, lv) for lv in cfg["uq"]["levels"]):
+        cfg["uq"]["levels"] = sorted([*cfg["uq"]["levels"], level])
+    cfg["interval"] = interval
+    cfg["report"] = [col.format(i=interval) for col in cfg["report"]]
+
+
+def interval_level(cfg: dict) -> float:
+    return cfg["interval"] / 100
 
 
 # --- model runners: each fits once and returns (predict, artifact) ---------------------------
@@ -209,12 +233,15 @@ def main(argv=None) -> None:
     ap.add_argument("--seeds", nargs="+", type=int, help="override seeds")
     ap.add_argument("--name", help="results folder name (default: config file name)")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="override any value, e.g. data.window=40")
+    ap.add_argument("--interval", type=int, choices=INTERVALS,
+                    help="confidence level of the main interval in percent (default: `interval` in the config, 90); "
+                         "results go to <name>_ci<level> unless --name is given")
     ap.add_argument("--smoke", action="store_true", help="1 subset, 1 seed, 2 epochs: checks the pipeline end to end")
     ap.add_argument("--threads", type=int, default=max(1, min(8, (os.cpu_count() or 2) // 2)),
                     help="PyTorch CPU threads (default: min(8, cores/2); more threads are often slower for these small nets)")
     args = ap.parse_args(argv)
 
-    cfg = load_config(args.config, args.set, args.name, args.subsets, args.seeds, args.smoke)
+    cfg = load_config(args.config, args.set, args.name, args.subsets, args.seeds, args.smoke, args.interval)
     cfg["runtime"] = {"threads": args.threads}
     runner = RUNNERS[cfg["model"]["type"]]
     out = ROOT / "results" / cfg["name"]
@@ -233,24 +260,27 @@ def main(argv=None) -> None:
                   f"dec {len(data.dec)}, test {len(data.test)} engines, {data.n_features} features")
             predict, artifact = runner(data, cfg, seed)
             preds, extra = predict(data.test.X)
-            val_preds, _ = predict(data.val.X)
-            dec_preds, _ = predict(data.dec.X)
+            decide = len(data.dec) > 0  # dec_frac = 0 switches the decision evaluation off
+            val_preds, _ = predict(data.val.X) if decide else ({}, {})
+            dec_preds, _ = predict(data.dec.X) if decide else ({}, {})
             ratios = cfg["decision"]["ratios"]
             for method, pred in preds.items():
                 rows.append({"subset": subset, "seed": seed, "method": method,
                              **evaluate_prediction(data.test.y, pred, rul_raw=data.test.rul),
-                             **decision_metrics(data.val, val_preds[method], data.dec, dec_preds[method],
-                                                **cfg["decision"]),
+                             **(decision_metrics(data.val, val_preds[method], data.dec, dec_preds[method],
+                                                 levels=[interval_level(cfg)], **cfg["decision"]) if decide else {}),
                              **extra.get(method, {})})
                 save_predictions(out / "predictions" / f"{subset}_seed{seed}_{method}.csv", data.test, pred)
-                save_predictions(out / "predictions" / f"{subset}_seed{seed}_{method}_dec.csv", data.dec,
-                                 dec_preds[method])
+                if decide:
+                    save_predictions(out / "predictions" / f"{subset}_seed{seed}_{method}_dec.csv", data.dec,
+                                     dec_preds[method])
                 r = rows[-1]
-                costs = "  ".join(f"r{q:g} {r[f'cost_point_r{q:g}']:5.1f}/{r[f'cost_lo90_r{q:g}']:5.1f}"
-                                  for q in ratios if f"cost_lo90_r{q:g}" in r)
+                i = cfg["interval"]
+                costs = "  ".join(f"r{q:g} {r[f'cost_point_r{q:g}']:5.1f}/{r[f'cost_lo{i}_r{q:g}']:5.1f}"
+                                  for q in ratios if f"cost_lo{i}_r{q:g}" in r)
                 print(f"    {method:<20} RMSE {r['rmse']:6.2f}  NASA {r['nasa']:8.1f}  "
-                      f"cov90 {r.get('cov90', float('nan')):.2f}  width90 {r.get('width90', float('nan')):6.1f}  "
-                      f"cost point/lo90 {costs}")
+                      f"cov{i} {r.get(f'cov{i}', float('nan')):.2f}  width{i} {r.get(f'width{i}', float('nan')):6.1f}  "
+                      f"cost point/lo{i} {costs}")
             if artifact and cfg.get("save_artifact") and seed == cfg["seeds"][0]:
                 from .artifact import save_bundle
 
@@ -264,16 +294,17 @@ def main(argv=None) -> None:
     full.to_csv(out / "summary.csv")
     md = markdown(table)
     (out / "summary.md").write_text(md + "\n", encoding="utf-8")
-    _, decision_table = summarize(pd.DataFrame(rows), decision_report(cfg["decision"]))
+    _, decision_table = summarize(pd.DataFrame(rows), decision_report(cfg))
     decision_md = markdown(decision_table)
     (out / "decision.md").write_text(decision_md + "\n", encoding="utf-8")
     print(f"\n{md}\n\n{decision_md}\n\nresults written to {out}")
 
 
-def decision_report(dcfg: dict) -> list[str]:
-    """Columns of decision.md: tuned tau and cost of every policy for every cost ratio (O3 table)."""
-    names = ["point", *(f"lo{level_tag(lv)}" for lv in dcfg["levels"])]
-    return [f"{key}_{name}_r{ratio:g}" for ratio in dcfg["ratios"] for key in ("cost", "tau") for name in names]
+def decision_report(cfg: dict) -> list[str]:
+    """Columns of decision.md: tuned tau and cost of both policies for every cost ratio (O3 table)."""
+    names = ["point", f"lo{cfg['interval']}"]
+    return [f"{key}_{name}_r{ratio:g}" for ratio in cfg["decision"]["ratios"] for key in ("cost", "tau")
+            for name in names]
 
 
 if __name__ == "__main__":

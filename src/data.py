@@ -146,6 +146,9 @@ def make_windows(X: np.ndarray, df: pd.DataFrame, window: int, rul_cap: float | 
         n_win = 1 if last_only else len(views)
         xs.append(views[-n_win:])
         ends.append(idx[-n_win:])  # original row of each window's last cycle
+    if not xs:  # empty split, e.g. dec_frac = 0
+        f = X.shape[1]
+        return Windows(np.empty((0, window, f), np.float32), *(np.empty(0, t) for t in (np.float32, np.float32, int, int)))
     ends = np.concatenate(ends)
     rul = rul_all[ends]
     y = np.minimum(rul, rul_cap) if rul_cap else rul.copy()
@@ -194,7 +197,8 @@ def build_dataset(subset: str = "FD001", window: int = 30, rul_cap: float | None
     def windows(df, units=None, cap=rul_cap, last_only=False) -> Windows:
         if units is not None:
             df = df[df["unit"].isin(units)]
-        return make_windows(pre.transform(df), df, window, cap, last_only)
+        X = pre.transform(df) if len(df) else np.empty((0, len(pre.feature_names)), np.float32)
+        return make_windows(X, df, window, cap, last_only)
 
     return CMAPSSData(
         subset=subset,

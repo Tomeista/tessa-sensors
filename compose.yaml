@@ -1,5 +1,6 @@
 # docker compose up --build    -> API on http://localhost:8000 (docs at /docs)
 # Other subset: RUL_ARTIFACT=artifacts/tcn_ensemble/FD004 docker compose up
+# 99 % intervals: RUL_INTERVAL=99 docker compose up
 services:
   api:
     build:
@@ -10,6 +11,7 @@ services:
       - "8000:8000"
     environment:
       RUL_ARTIFACT: ${RUL_ARTIFACT:-artifacts/tcn_ensemble/FD001}
+      RUL_INTERVAL: ${RUL_INTERVAL:-90}   # default confidence level of the interval: 90 | 95 | 99
       TORCH_NUM_THREADS: "2"
     # Uncomment to serve freshly retrained models without rebuilding the image:
     # volumes:

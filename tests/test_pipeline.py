@@ -1,9 +1,11 @@
 """Fast unit tests for the shared pipeline (no dataset download needed): uv run pytest"""
 import numpy as np
 import pandas as pd
+import pytest
 
 from src import uq
 from src.data import SENSORS_ALL, SETTINGS, Preprocessor, Windows, make_windows, split_units
+from src.run import load_config
 from src.decision import decision_metrics, policy_cost, trigger_rul, tune_and_score
 from src.evaluate import coverage, nasa_score, winkler_score
 from src.models.gbm import window_features
@@ -140,3 +142,28 @@ def test_constant_width_interval_policy_matches_point_policy():
     for r in ("r10", "r50"):
         assert m[f"cost_lo90_{r}"] == m[f"cost_point_{r}"]
         assert m[f"tau_lo90_{r}"] == m[f"tau_point_{r}"] - 23
+
+
+@pytest.mark.parametrize("interval", [90, 95, 99])
+def test_interval_selects_report_columns_and_level(interval):
+    cfg = load_config("configs/tcn_ensemble.yaml", interval=interval)
+    assert cfg["interval"] == interval and cfg["name"] == f"tcn_ensemble_ci{interval}"
+    assert interval / 100 in cfg["uq"]["levels"]
+    assert f"cov{interval}" in cfg["report"] and f"cost_lo{interval}_r50" in cfg["report"]
+    assert not any("{" in col for col in cfg["report"])
+
+
+def test_interval_default_and_validation():
+    cfg = load_config("configs/gbm.yaml")
+    assert cfg["interval"] == 90 and cfg["name"] == "gbm" and "cov90" in cfg["report"]
+    with pytest.raises(ValueError, match="interval must be one of"):
+        load_config("configs/gbm.yaml", overrides=["interval=80"])
+    # a level missing from uq.levels is added rather than silently unavailable
+    cfg = load_config("configs/gbm.yaml", overrides=["uq.levels=[0.5, 0.9]"], interval=99)
+    assert cfg["uq"]["levels"] == [0.5, 0.9, 0.99]
+
+
+def test_empty_split_gives_empty_windows():
+    df = toy_engine(1, 40).iloc[:0]
+    w = make_windows(np.empty((0, 3), np.float32), df, window=10)
+    assert len(w) == 0 and w.X.shape == (0, 10, 3)

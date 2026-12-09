@@ -4,6 +4,10 @@
 
 seeds: [0, 1, 2]
 
+# Confidence level of the main prediction interval, in percent: 90 | 95 | 99 (or --interval on the command line).
+# It selects the interval of the decision policy (lo90 / lo95 / lo99) and the interval columns of summary.md.
+interval: 90
+
 data:
   subsets: [FD001, FD002, FD003, FD004]
   window: 30                # cycles per input window
@@ -26,19 +30,18 @@ train:                      # deep models only
   monitor: nll              # early-stopping criterion: nll | rmse
 
 uq:
-  levels: [0.5, 0.8, 0.9, 0.95]   # nominal coverage of the prediction intervals
+  levels: [0.5, 0.8, 0.9, 0.95, 0.99]   # all levels computed (cal_err averages over them); must contain `interval`
   ensemble_size: 5
   mc_samples: 50
 
 decision:                   # threshold policy "maintain once statistic < tau", see src/decision.py
   ratios: [10, 50, 100]     # c_late / c_early: cost of a failure in cycles of unused life
   c_early: 1.0              # per cycle of remaining life thrown away
-  levels: [0.9]             # interval policies: lower bound of these levels (the point policy is always run)
   tau_min: -100             # tau is tuned on the validation engines over tau_min, ..., tau_max;
   tau_max: 150              #   negative: lower bounds are used unclipped (uq.Prediction.raw_intervals)
   tau_step: 1
 
-# columns of results/<name>/summary.md
-report: [rmse, nasa, cov90, width90, winkler90, cal_err, cost_point_r50, cost_lo90_r50]
+# columns of results/<name>/summary.md; {i} is replaced by the interval level (e.g. cov{i} -> cov95)
+report: [rmse, nasa, "cov{i}", "width{i}", "winkler{i}", cal_err, cost_point_r50, "cost_lo{i}_r50"]
 
 save_artifact: false        # save the first seed's ensemble to artifacts/<name>/<subset>/ for serving

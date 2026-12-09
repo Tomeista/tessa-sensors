@@ -2,6 +2,7 @@
 #   docker compose up --build                                    (recommended, see compose.yaml)
 #   docker build -f serve/Dockerfile -t ie-rul . && docker run --rm -p 8000:8000 ie-rul
 # Another subset:  docker run --rm -p 8000:8000 -e RUL_ARTIFACT=artifacts/tcn_ensemble/FD002 ie-rul
+# 95 % intervals:  docker run --rm -p 8000:8000 -e RUL_INTERVAL=95 ie-rul       (90 | 95 | 99)
 # Works on x86_64 and arm64 (Apple Silicon): uv.lock pins CPU-only torch wheels for both.
 
 # ---- build stage: install the exact versions from uv.lock into /app/.venv -------------------------------
@@ -25,6 +26,7 @@ COPY artifacts/tcn_ensemble/ artifacts/tcn_ensemble/
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     RUL_ARTIFACT=artifacts/tcn_ensemble/FD001 \
+    RUL_INTERVAL=90 \
     TORCH_NUM_THREADS=2
 USER app
 EXPOSE 8000

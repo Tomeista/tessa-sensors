@@ -21,7 +21,8 @@ def test_health(client):
     r = client.get("/health")
     assert r.status_code == 200
     body = r.json()
-    assert body["status"] == "ok" and body["members"] == 5 and 0.9 in body["levels"]
+    assert body["status"] == "ok" and body["members"] == 5
+    assert body["levels"] == [0.9, 0.95, 0.99] and body["default_level"] == 0.9
 
 
 def test_predict_example(client):
@@ -35,13 +36,37 @@ def test_predict_example(client):
 
 def test_short_history_is_padded(client):
     req = json.loads((ROOT / "serve" / "example_request.json").read_text())
-    r = client.post("/predict", json={"rows": req["rows"][:5], "level": 0.5})
+    r = client.post("/predict", json={"rows": req["rows"][:5], "level": 0.99})
     assert r.status_code == 200
+
+
+def test_interval_levels_nest(client):
+    rows = json.loads((ROOT / "serve" / "example_request.json").read_text())["rows"]
+    out = {lv: client.post("/predict", json={"rows": rows, "level": lv}).json() for lv in (0.9, 0.95, 0.99)}
+    assert all(o["level"] == lv for lv, o in out.items())
+    assert out[0.9]["upper"] < out[0.95]["upper"] < out[0.99]["upper"]  # higher confidence -> wider interval
+    assert out[0.9]["lower"] >= out[0.95]["lower"] >= out[0.99]["lower"]
+    assert client.post("/predict", json={"rows": rows}).json()["level"] == 0.9  # default
+    assert client.post("/predict", json={"rows": rows, "level": 95}).json() == out[0.95]  # percent accepted
+
+
+def test_default_level_is_configurable(client, monkeypatch):
+    rows = json.loads((ROOT / "serve" / "example_request.json").read_text())["rows"]
+    monkeypatch.setattr(service, "DEFAULT_LEVEL", service.parse_level("99"))
+    assert client.post("/predict", json={"rows": rows}).json()["level"] == 0.99
+
+
+@pytest.mark.parametrize("value", ["80", "0.5", "100", "abc"])
+def test_invalid_default_level_is_rejected(value):
+    with pytest.raises(ValueError):
+        service.parse_level(value)
 
 
 @pytest.mark.parametrize("payload", [
     {"rows": [[0.0] * 23], "level": 0.9},   # wrong number of columns
-    {"rows": [[0.0] * 24], "level": 0.7},   # level not calibrated
+    {"rows": [[0.0] * 24], "level": 0.7},   # level not offered
+    {"rows": [[0.0] * 24], "level": 0.5},   # no longer offered: only 90 / 95 / 99 %
+    {"rows": [[0.0] * 24], "level": 99.5},
     {"rows": [], "level": 0.9},              # empty history
 ])
 def test_invalid_requests(client, payload):

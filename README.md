@@ -35,6 +35,11 @@ metric per subset/seed/method), `summary.csv`, per-engine predictions, the fully
 `meta.json` (package versions + git commit). Useful flags: `--subsets FD001`, `--seeds 0`, `--name`,
 `--threads N`, `--set key=value`. Long runs can be split across machines or terminals by subset.
 
+**Confidence level:** the main prediction interval is 90 % by default. Choose 90, 95 or 99 % with
+`--interval 95` (results go to `results/<name>_ci95/`) or `interval: 95` in a config. It selects the interval of
+the decision policy (`lo95`) and the interval columns of `summary.md` (`cov95`, `width95`, ...). Coverage and
+width are always computed for 50/80/90/95/99 %, so `runs.csv` has all of them.
+
 **Ablations** = same config, one value changed:
 
 ```bash
@@ -92,11 +97,11 @@ All variants come from the same trained networks, so differences are due to the 
 ### Metrics (`src/evaluate.py`, `src/decision.py`)
 
 - **Point:** RMSE, MAE, NASA score (sum over engines; late predictions are penalised harder than early ones).
-- **Intervals** at 50/80/90/95 %: coverage (`cov90` should be ≈ 0.90), mean width, Winkler interval score,
+- **Intervals** at 50/80/90/95/99 %: coverage (`cov90` should be ≈ 0.90), mean width, Winkler interval score,
   calibration error (mean |coverage − level|), NLL and CRPS for the Gaussian methods.
 - **Decision (O3):** each run-to-failure engine is followed cycle by cycle and maintained the first time the
-  statistic drops below τ: the point prediction (`point`, baseline) or the lower bound of the 90 % interval
-  (`lo90`). Maintenance with r cycles of life left costs c_early · r; a failure (never maintained, or only at the
+  statistic drops below τ: the point prediction (`point`, baseline) or the lower bound of the main interval
+  (`lo90`, `lo95` or `lo99`, see `--interval`). Maintenance with r cycles of life left costs c_early · r; a failure (never maintained, or only at the
   failure cycle) costs c_late, with c_late / c_early ∈ {10, 50, 100}. τ is tuned per method, policy and ratio on
   the validation engines and the tuned policy is scored on the held-out decision engines, so the interval policy
   cannot win just by being more cautious. Lower bounds are used unclipped for this (a bound clipped at 0 cannot
@@ -128,15 +133,21 @@ uv run uvicorn serve.app:app --port 8000      # without Docker, same service
 
 curl -X POST localhost:8000/predict -H "Content-Type: application/json" -d @serve/example_request.json
 # -> {"rul": ..., "lower": ..., "upper": ..., "level": 0.9, "sigma": ..., "method": "deep ensemble + ..."}
+
+RUL_INTERVAL=95 docker compose up             # 95 % intervals by default (90 | 95 | 99)
 ```
 
 | Endpoint | |
 |---|---|
-| `POST /predict` | `{"rows": [[op1, op2, op3, s1, ..., s21], ...], "level": 0.9}`: one engine's history, oldest cycle first. Returns RUL, calibrated interval (deep ensemble + normalised conformal) and σ. `serve/example_request.json` is FD001 test engine 1 (true RUL 112). |
+| `POST /predict` | `{"rows": [[op1, op2, op3, s1, ..., s21], ...], "level": 0.95}`: one engine's history, oldest cycle first. `level` is optional: 0.9, 0.95 or 0.99 (or 90/95/99), default `RUL_INTERVAL` (90 %). Returns RUL, calibrated interval (deep ensemble + normalised conformal) and σ. `serve/example_request.json` is FD001 test engine 1 (true RUL 112). |
 | `GET /health` | 200 + model info when the model is loaded, 503 otherwise (used by the Docker healthcheck) |
 | `GET /docs` | interactive OpenAPI docs |
 
 - **Choosing the model:** `RUL_ARTIFACT=artifacts/tcn_ensemble/FD004 docker compose up` (default FD001).
+- **Confidence level:** `RUL_INTERVAL=90|95|99` sets the default; each request can still ask for another of
+  these with `level`. Other values are rejected (the service does not start with a bad `RUL_INTERVAL`). The
+  99 % calibration of the shipped bundles was added later on their original calibration engines (seed 0, split
+  without decision engines), which reproduces their stored 50–95 % quantiles to 3·10⁻⁷.
 - **New models:** retrain with `uv run python -m src.run configs/tcn_ensemble.yaml` (overwrites
   `artifacts/tcn_ensemble/`), then rebuild, or mount `./artifacts` as a volume (commented out in `compose.yaml`).
 - **Image** (`serve/Dockerfile`): multi-stage build on `python:3.12-slim`; uv installs exactly the versions in
