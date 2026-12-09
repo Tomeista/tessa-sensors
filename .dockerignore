@@ -1,10 +1,10 @@
-# Allow-list: the image only gets what the API needs (no data, results, venv, git history).
+# Allow-list: the image only gets what the API needs (no data, results, models, venv, git history).
+# The models are not in the image: they are mounted at runtime (see compose.yaml).
 *
 !pyproject.toml
 !uv.lock
 !.python-version
 !src/
 !serve/
-!artifacts/tcn_ensemble/
 **/__pycache__
 **/*.pyc

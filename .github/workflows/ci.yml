@@ -20,10 +20,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.9"
+          enable-cache: true
+      # Models are not in git: train a throwaway smoke model (FD001, 1 seed, 2 epochs) to test the image with.
+      - name: Train smoke model
+        run: |
+          uv sync --frozen --no-dev
+          uv run python data/download.py
+          uv run python -m src.run configs/tcn_ensemble.yaml --smoke --set save_artifact=true
+          ls -l artifacts/tcn_ensemble_smoke/FD001
       - name: Build image
         run: docker build -f serve/Dockerfile -t ie-rul .
       - name: Start container
-        run: docker run -d --name rul -p 8000:8000 ie-rul
+        run: |
+          docker run -d --name rul -p 8000:8000 -v "$PWD/artifacts:/app/artifacts:ro" \
+            -e RUL_ARTIFACT=artifacts/tcn_ensemble_smoke/FD001 ie-rul
       - name: Wait for healthy container
         run: |
           for i in $(seq 1 40); do   # first healthcheck runs after 30 s (Dockerfile interval)

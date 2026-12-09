@@ -13,7 +13,8 @@ services:
       RUL_ARTIFACT: ${RUL_ARTIFACT:-artifacts/tcn_ensemble/FD001}
       RUL_INTERVAL: ${RUL_INTERVAL:-90}   # default confidence level of the interval: 90 | 95 | 99
       TORCH_NUM_THREADS: "2"
-    # Uncomment to serve freshly retrained models without rebuilding the image:
-    # volumes:
-    #   - ./artifacts:/app/artifacts:ro
+    # Trained models are not in the image or in git: train them first (README "Deployment").
+    # ",z" relabels the folder for SELinux hosts (Fedora, RHEL); elsewhere it is ignored.
+    volumes:
+      - ./artifacts:/app/artifacts:ro,z
     restart: unless-stopped

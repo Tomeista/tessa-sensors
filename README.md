@@ -124,11 +124,16 @@ All variants come from the same trained networks, so differences are due to the 
 
 ## Deployment (`serve/`)
 
-The trained TCN ensembles for FD001–FD004 are versioned in `artifacts/tcn_ensemble/` (~2.5 MB), so the
-service runs straight from a fresh clone, with or without Docker:
+Trained models are not versioned: everything under `artifacts/` (and any `*.pt`, `*.joblib`, ...) is
+git-ignored, and the Docker image contains no models. Train the served TCN ensembles first; each subset is
+saved to `artifacts/tcn_ensemble/<subset>/` (first seed: 5 TCNs + preprocessor + conformal quantiles):
 
 ```bash
-docker compose up --build                     # Docker: API on http://localhost:8000, docs at /docs
+uv run python data/download.py
+uv run python -m src.run configs/tcn_ensemble.yaml --subsets FD001 --seeds 0   # ~15–20 min on a laptop CPU
+uv run python -m src.run configs/tcn_ensemble.yaml                            # all subsets + seeds, ~6–7 h
+
+docker compose up --build                     # Docker: mounts ./artifacts, API on http://localhost:8000, docs at /docs
 uv run uvicorn serve.app:app --port 8000      # without Docker, same service
 
 curl -X POST localhost:8000/predict -H "Content-Type: application/json" -d @serve/example_request.json
@@ -145,16 +150,17 @@ RUL_INTERVAL=95 docker compose up             # 95 % intervals by default (90 | 
 
 - **Choosing the model:** `RUL_ARTIFACT=artifacts/tcn_ensemble/FD004 docker compose up` (default FD001).
 - **Confidence level:** `RUL_INTERVAL=90|95|99` sets the default; each request can still ask for another of
-  these with `level`. Other values are rejected (the service does not start with a bad `RUL_INTERVAL`). The
-  99 % calibration of the shipped bundles was added later on their original calibration engines (seed 0, split
-  without decision engines), which reproduces their stored 50–95 % quantiles to 3·10⁻⁷.
-- **New models:** retrain with `uv run python -m src.run configs/tcn_ensemble.yaml` (overwrites
-  `artifacts/tcn_ensemble/`), then rebuild, or mount `./artifacts` as a volume (commented out in `compose.yaml`).
+  these with `level`. Other values are rejected (the service does not start with a bad `RUL_INTERVAL`). Bundles
+  trained before 99 % was added have no 99 % calibration: the API then offers 90/95 % only, until retrained.
+- **New models:** retraining overwrites `artifacts/tcn_ensemble/`; restart the container to load them (no rebuild,
+  `compose.yaml` mounts `./artifacts` read-only). Without Docker: `docker run ... -v "$PWD/artifacts:/app/artifacts:ro,z"`.
+- **No models yet:** the API still starts but answers 503 on `/health` and `/predict` with the missing path.
 - **Image** (`serve/Dockerfile`): multi-stage build on `python:3.12-slim`; uv installs exactly the versions in
   `uv.lock` (CPU-only PyTorch, x86_64 and arm64/Apple Silicon); runs as a non-root user; healthcheck on `/health`.
-  Only code, lockfile and model bundles go into the image (`.dockerignore` is an allow-list).
-- **CI** (`.github/workflows/ci.yml`): every push runs the unit tests, builds the image, starts it, waits for the
-  healthcheck and sends `example_request.json` to `/predict`.
+  Only code and lockfile go into the image (`.dockerignore` is an allow-list); models are mounted at runtime.
+- **CI** (`.github/workflows/ci.yml`): every push runs the unit tests (the API tests are skipped there: no trained
+  model), trains a throwaway 2-epoch smoke model, builds the image, starts it with that model mounted, waits for
+  the healthcheck and sends `example_request.json` to `/predict`.
 
 ## Repository layout and workstreams
 
@@ -166,6 +172,6 @@ RUL_INTERVAL=95 docker compose up             # 95 % intervals by default (90 | 
 | `src/uq.py` | ensembles, MC dropout, conformal, CQR | Uncertainty |
 | `src/evaluate.py`, `src/decision.py` | metrics, maintenance cost | Evaluation & decision |
 | `src/run.py`, `src/artifact.py`, `serve/`, `compose.yaml`, `.github/`, `tests/`, README | experiment runner, deployment, CI, reproducibility | Reproducibility & paper |
-| `artifacts/tcn_ensemble/` | served model bundles (5 TCNs + preprocessor + conformal quantiles per subset) | Reproducibility & paper |
+| `artifacts/tcn_ensemble/` | served model bundles (5 TCNs + preprocessor + conformal quantiles per subset), git-ignored: train them | Reproducibility & paper |
 | `notebooks/` | exploration only, no result may depend on it | everyone |
 
