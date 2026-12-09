@@ -15,7 +15,9 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-URL = "https://phm-datasets.s3.amazonaws.com/NASA/6.+Turbofan+Engine+Degradation+Simulation+Data+Set.zip"
+# NASA open-data portal (catalog.data.gov: "CMAPSS Jet Engine Simulated Data"). The former PHM S3 link
+# (phm-datasets.s3.amazonaws.com) answers 403 Forbidden since late 2026.
+URL = "https://data.nasa.gov/docs/legacy/CMAPSSData.zip"
 RAW = Path(__file__).resolve().parent / "raw" / "CMAPSSData"
 FILES = [f"{kind}_{fd}.txt" for fd in ("FD001", "FD002", "FD003", "FD004") for kind in ("train", "test", "RUL")]
 SHA256 = {
@@ -56,11 +58,12 @@ def main() -> int:
         print(f"C-MAPSS already present in {RAW}")
         return 0
     print(f"downloading {URL} ...")
-    with urllib.request.urlopen(URL) as response:
-        outer = zipfile.ZipFile(io.BytesIO(response.read()))
-    # The NASA archive wraps the actual data in a second zip file.
-    inner_name = next(n for n in outer.namelist() if n.endswith("CMAPSSData.zip"))
-    inner = zipfile.ZipFile(io.BytesIO(outer.read(inner_name)))
+    with urllib.request.urlopen(URL, timeout=120) as response:
+        inner = zipfile.ZipFile(io.BytesIO(response.read()))
+    # Older NASA archives wrapped the data in a second zip file: unwrap it if present.
+    nested = next((n for n in inner.namelist() if n.endswith("CMAPSSData.zip")), None)
+    if nested:
+        inner = zipfile.ZipFile(io.BytesIO(inner.read(nested)))
     RAW.mkdir(parents=True, exist_ok=True)
     for name in inner.namelist():
         base = Path(name).name  # flatten paths, never write outside RAW
