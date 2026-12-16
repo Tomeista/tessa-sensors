@@ -7,11 +7,13 @@
 
 Every config is merged on top of configs/base.yaml. Outputs go to results/<name>/:
     runs.csv        one row per (subset, seed, method) with all metrics
-    summary.md      mean +- std over seeds for the `report` columns (paste into the paper)
-    decision.md     O3: tuned tau and maintenance cost per policy and cost ratio (mean +- std over seeds)
-    summary.csv     mean and std of every metric
+    decision_curves/  O3: true RUL at the trigger of every validation and decision engine for every tau and
+                      policy (.npz), so report.py can re-tune tau in the bootstrap without retraining
     predictions/    per-engine test predictions and intervals; *_dec.csv: every cycle of the decision engines
     config.yaml     the fully resolved config, meta.json: package versions + git commit
+and the tables and figures of src/report.py (summary.md, decision.md, bootstrap.md, reliability.md,
+calibration_<subset>.pdf, ...), which can be rebuilt from these files without retraining:
+    uv run python -m src.report results/<name>
 """
 from __future__ import annotations
 
@@ -30,8 +32,9 @@ import yaml
 
 from . import uq
 from .data import build_dataset
-from .decision import decision_metrics
-from .evaluate import evaluate_prediction, level_tag
+from .decision import decision_evaluation, save_curves
+from .evaluate import evaluate_prediction, interval_metrics, level_tag
+from .report import write_reports
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE_CONFIG = ROOT / "configs" / "base.yaml"
@@ -88,19 +91,22 @@ def load_config(path, overrides=(), name=None, subsets=None, seeds=None, smoke=F
 
 
 def set_interval(cfg: dict) -> None:
-    """Validate `interval`, make sure its level is computed, and fill it into the report columns."""
+    """Validate `interval`, make sure its level and every decision level are computed, and fill the interval
+    into the report columns. The main interval is always one of the decision levels."""
     interval = cfg.get("interval", 90)
     if interval not in INTERVALS:
         raise ValueError(f"interval must be one of {INTERVALS} (percent), got {interval!r}")
     level = interval / 100
-    if not any(np.isclose(level, lv) for lv in cfg["uq"]["levels"]):
-        cfg["uq"]["levels"] = sorted([*cfg["uq"]["levels"], level])
+    decision = cfg.setdefault("decision", {})
+    wanted = [level, *decision.get("levels", [])]
+    for lv in wanted:
+        if not any(np.isclose(lv, u) for u in cfg["uq"]["levels"]):
+            cfg["uq"]["levels"] = sorted([*cfg["uq"]["levels"], lv])
+    # snap to the computed levels: they are the dictionary keys of the predicted intervals
+    snapped = {next(u for u in cfg["uq"]["levels"] if np.isclose(lv, u)) for lv in wanted}
+    decision["levels"] = sorted(snapped)
     cfg["interval"] = interval
     cfg["report"] = [col.format(i=interval) for col in cfg["report"]]
-
-
-def interval_level(cfg: dict) -> float:
-    return cfg["interval"] / 100
 
 
 # --- model runners: each fits once and returns (predict, artifact) ---------------------------
@@ -202,28 +208,6 @@ def save_predictions(path: Path, windows, pred) -> None:
     df.to_csv(path, index=False, float_format="%.4f")
 
 
-def fmt(mean: float, std: float) -> str:
-    if pd.isna(mean):
-        return "-"
-    digits = 0 if abs(mean) >= 100 else 1 if abs(mean) >= 10 else 3
-    return f"{mean:.{digits}f}" if pd.isna(std) else f"{mean:.{digits}f} ± {std:.{digits}f}"
-
-
-def summarize(runs: pd.DataFrame, report: list[str]):
-    metrics = [c for c in runs.columns if c not in ("subset", "seed", "method")]
-    grouped = runs.groupby(["subset", "method"], sort=False)[metrics]
-    mean, std = grouped.mean(), grouped.std(ddof=1)  # std is NaN with a single seed
-    full = mean.add_suffix("_mean").join(std.add_suffix("_std"))
-    cols = [c for c in report if c in metrics]
-    table = pd.DataFrame({c: [fmt(m, s) for m, s in zip(mean[c], std[c])] for c in cols}, index=mean.index)
-    return full, table.reset_index()
-
-
-def markdown(df: pd.DataFrame) -> str:
-    rows = [list(df.columns), ["---"] * len(df.columns), *df.astype(str).values.tolist()]
-    return "\n".join("| " + " | ".join(map(str, r)) + " |" for r in rows)
-
-
 # --- main ------------------------------------------------------------------------------------
 
 def main(argv=None) -> None:
@@ -246,6 +230,7 @@ def main(argv=None) -> None:
     runner = RUNNERS[cfg["model"]["type"]]
     out = ROOT / "results" / cfg["name"]
     (out / "predictions").mkdir(parents=True, exist_ok=True)
+    (out / "decision_curves").mkdir(exist_ok=True)
     (out / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
     (out / "meta.json").write_text(json.dumps(environment_info(), indent=2))
     data_cfg = {k: v for k, v in cfg["data"].items() if k != "subsets"}
@@ -263,13 +248,18 @@ def main(argv=None) -> None:
             decide = len(data.dec) > 0  # dec_frac = 0 switches the decision evaluation off
             val_preds, _ = predict(data.val.X) if decide else ({}, {})
             dec_preds, _ = predict(data.dec.X) if decide else ({}, {})
+            dec_target = data.dec.y if cfg["data"]["cap_test"] else data.dec.rul  # same target as the test metrics
             ratios = cfg["decision"]["ratios"]
             for method, pred in preds.items():
-                rows.append({"subset": subset, "seed": seed, "method": method,
-                             **evaluate_prediction(data.test.y, pred, rul_raw=data.test.rul),
-                             **(decision_metrics(data.val, val_preds[method], data.dec, dec_preds[method],
-                                                 levels=[interval_level(cfg)], **cfg["decision"]) if decide else {}),
-                             **extra.get(method, {})})
+                row = {"subset": subset, "seed": seed, "method": method,
+                       **evaluate_prediction(data.test.y, pred, rul_raw=data.test.rul)}
+                if decide:  # all decision levels in one run (lo90, lo95, lo99): no retraining per level
+                    metrics, curves = decision_evaluation(data.val, val_preds[method], data.dec, dec_preds[method],
+                                                          **cfg["decision"])
+                    row.update(metrics)
+                    row.update(interval_metrics(dec_target, dec_preds[method], prefix="dec_"))  # every cycle
+                    save_curves(out / "decision_curves" / f"{subset}_seed{seed}_{method}.npz", curves)
+                rows.append({**row, **extra.get(method, {})})
                 save_predictions(out / "predictions" / f"{subset}_seed{seed}_{method}.csv", data.test, pred)
                 if decide:
                     save_predictions(out / "predictions" / f"{subset}_seed{seed}_{method}_dec.csv", data.dec,
@@ -290,21 +280,10 @@ def main(argv=None) -> None:
             pd.DataFrame(rows).to_csv(out / "runs.csv", index=False)  # keep partial results if a later run fails
             print(f"    done in {time.time() - t0:.0f}s")
 
-    full, table = summarize(pd.DataFrame(rows), cfg["report"])
-    full.to_csv(out / "summary.csv")
-    md = markdown(table)
-    (out / "summary.md").write_text(md + "\n", encoding="utf-8")
-    _, decision_table = summarize(pd.DataFrame(rows), decision_report(cfg))
-    decision_md = markdown(decision_table)
-    (out / "decision.md").write_text(decision_md + "\n", encoding="utf-8")
-    print(f"\n{md}\n\n{decision_md}\n\nresults written to {out}")
+    texts = write_reports(out)
+    print("\n\n".join(texts[k] for k in ("summary.md", "decision.md", "reliability.md") if k in texts))
+    print(f"\nresults written to {out}")
 
-
-def decision_report(cfg: dict) -> list[str]:
-    """Columns of decision.md: tuned tau and cost of both policies for every cost ratio (O3 table)."""
-    names = ["point", f"lo{cfg['interval']}"]
-    return [f"{key}_{name}_r{ratio:g}" for ratio in cfg["decision"]["ratios"] for key in ("cost", "tau")
-            for name in names]
 
 
 if __name__ == "__main__":
