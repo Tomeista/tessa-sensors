@@ -164,9 +164,12 @@ $c_\mathrm{late}$; we test $c_\mathrm{late}/c_\mathrm{early}\in\{10,50,100\}$. $
 separately per method, policy and ratio on the validation engines (from $-100$ to 150 cycles in
 steps of one cycle; ties go to the latest maintenance), so the interval policy cannot win just by
 being more cautious. The lower bound enters unclipped, so $\tau$ can be negative. As C-MAPSS test
-trajectories stop before failure, the simulation uses held-out run-to-failure training engines.
-A higher level moves the lower bound further into the tail of the predictive distribution, which
-may suit high cost ratios, so we compare the lower bounds of the 90, 95 and 99\,\% intervals.
+trajectories stop before failure, the simulation uses held-out run-to-failure training engines,
+as in~\cite{MITICI2023109199}. Mitici et al.~\cite{MITICI2023109199} found the cost-optimal
+replacement time of C-MAPSS engines close to the lower bound of the 99\,\% interval of their RUL
+prognostics. Their cost model differs from ours (a renewal--reward process with fixed costs per
+replacement and per failure), so instead of fixing one level we compare the lower bounds of the
+90, 95 and 99\,\% intervals.
 With split conformal, the lower bound is the point estimate minus a constant, which the tuned
 $\tau$ absorbs: both policies make the same decisions, so this case is a sanity check of the
 simulation. Only input-dependent widths (Gaussian methods, normalised conformal, quantile
