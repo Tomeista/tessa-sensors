@@ -34,7 +34,7 @@ Outputs in `results/<name>/`, tables ready for the paper:
 | File | Content |
 |---|---|
 | `summary.md` | mean ± std over seeds of the main columns (O1, O2) |
-| `decision.md` | O3: cost per policy (point, lo90, lo95, lo99) and cost ratio, and the paired difference to the point policy with a 95 % engine-level bootstrap CI |
+| `decision.md` | O3: cost per policy (point, lo90, lo95, lo99) and cost ratio, and the paired difference to the point policy with a 95 % engine-level bootstrap CI; per subset and `all (pooled)` over the decision engines of all subsets |
 | `bootstrap.md` | test metrics of the main interval (RMSE, NASA, coverage, width, Winkler) with 95 % bootstrap CIs |
 | `reliability.md` | O2: ranking of the UQ methods by the "most reliable" rule (see Metrics) |
 | `calibration_<subset>.pdf/.png` | calibration curve: nominal vs. empirical coverage per method, test engines (last window) and decision engines (all cycles) |
@@ -134,18 +134,26 @@ All variants come from the same trained networks, so differences are due to the 
   are shared). Decision Δ: validation and decision engines are resampled within each seed and τ is re-tuned in
   every resample, so the CI includes the uncertainty of the tuned threshold, not only which decision engines
   were drawn.
+- **Pooled decision rows** (`all (pooled)` in `decision.md`, when a run has more than one subset): the decision
+  engines of all subsets together, 15 + 39 + 15 + 37 = 106 per seed instead of 15 in FD001. Every subset keeps
+  its own models and its own tuned τ (operating conditions differ); costs and Δ are averaged over all decision
+  engines, so a subset counts by its number of engines, and the bootstrap resamples within each subset and
+  seed. This is pure post-processing of the stored decision curves, no extra training.
 
 ### Known caveats (for the uncertainty and evaluation workstreams)
 
 - Decision costs are noisy: FD001/FD003 have only 15 validation and 15 decision engines per seed (FD002: 39,
   FD004: 37), and one failure more or less moves the mean cost by c_late / 15. Read the paired Δ and its
-  bootstrap CI in `decision.md`, not the difference of two mean costs. τ itself is uncertain too: with few
-  validation engines a shift of the threshold by less than one cycle can move the optimum (see next point).
+  bootstrap CI in `decision.md`, not the difference of two mean costs, and for an overall answer the
+  `all (pooled)` row. τ itself is uncertain too: with few validation engines a shift of the threshold by less
+  than one cycle can move the optimum (see next point).
 - Plain `conformal` is a sanity check in O3, not a result: its lower bound is the point prediction minus a
   constant, which the tuned τ absorbs, so its true Δ is 0 (peer feedback W1). A nonzero Δ there shows the
   τ-tuning noise (τ grid of 1 cycle; in the smoke run lo99 at ratio 50 gave Δ = −1.7 cycles), and its CI should
   contain 0. The interval policies that can differ from the point policy are the input-dependent ones:
-  `ensemble`, `mc_dropout`, `gaussian`, `ensemble_conformal` (TCN/LSTM) and `quantile`, `cqr` (GBM).
+  `ensemble`, `mc_dropout`, `gaussian`, `ensemble_conformal` (TCN/LSTM) and `quantile` (GBM). `cqr` moves the
+  `quantile` bounds by a constant per level, so in O3 it makes the same decisions as `quantile` (up to the
+  same τ noise); it differs from `quantile` only in O2 (coverage, width).
 - Conformal calibration uses all windows of the calibration engines. Windows of one engine are correlated and
   are not distributed exactly like the test engines' last windows, so the coverage guarantee is approximate.
 - Deep models train on 55 % of the training engines (the rest is validation/calibration/decision), so RMSEs are

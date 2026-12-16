@@ -6,7 +6,8 @@ and reads what src/run.py wrote there (config.yaml, runs.csv, decision_curves/, 
 
     summary.md / summary.csv      mean +- std over seeds of the `report` columns / of every metric
     decision.md                   O3: cost per policy and cost ratio (mean +- std over seeds) and the paired
-                                  difference interval policy - point policy with an engine-level bootstrap CI
+                                  difference interval policy - point policy with an engine-level bootstrap CI,
+                                  per subset and pooled over the decision engines of all subsets
     bootstrap.md / bootstrap.csv  test metrics of the main interval with engine-level bootstrap CIs
     reliability.md                O2: which UQ method gives the most reliable intervals (rule in `reliability`)
     calibration.csv               nominal vs. empirical coverage per method, mean +- std over seeds
@@ -24,7 +25,7 @@ import pandas as pd
 import yaml
 
 from . import bootstrap
-from .decision import policy_cost
+from .decision import policy_cost, tune
 from .evaluate import level_tag, nasa_terms, winkler_terms
 
 ANALYSIS_DEFAULTS = {"n_boot": 2000, "ci": 0.95, "coverage_tol": 0.05}
@@ -84,31 +85,53 @@ def decision_levels(cfg: dict) -> list[float]:
     return cfg.get("decision", {}).get("levels") or [cfg["interval"] / 100]
 
 
-def paired_delta(curves: list, policy: str, c_early: float, c_late: float, an: dict) -> tuple[float, float, float]:
-    """Mean over seeds of cost(policy) - cost(point) on the same decision engines, with a bootstrap CI that
-    resamples validation and decision engines and re-tunes tau in every replicate."""
+POOLED = "all (pooled)"
+
+
+def strata(curves: list, policy: str, c_early: float, c_late: float) -> list:
+    """(val_a, dec_a, val_b, dec_b) cost matrices of `policy` (a) and the point policy (b), one per subset."""
     cost = lambda r: policy_cost(r, c_early, c_late)
-    per_seed = [(cost(c[f"val__{policy}"]), cost(c[f"dec__{policy}"]), cost(c["val__point"]), cost(c["dec__point"]))
-                for c in curves]
-    return bootstrap.tuned_delta(per_seed, an["n_boot"], an["ci"])
+    return [(cost(c[f"val__{policy}"]), cost(c[f"dec__{policy}"]), cost(c["val__point"]), cost(c["dec__point"]))
+            for c in curves]
+
+
+def pooled_cost(curves: list, policy: str, c_early: float, c_late: float) -> float:
+    """Mean cost over the decision engines of all subsets of one seed, each subset with its own tuned tau."""
+    costs = [policy_cost(c[f"dec__{policy}"][:, tune(c[f"val__{policy}"], c_early, c_late)], c_early, c_late)
+             for c in curves]
+    return float(np.concatenate(costs).mean())
 
 
 def decision_table(out: Path, runs: pd.DataFrame, cfg: dict, an: dict) -> pd.DataFrame:
+    """O3 rows per subset and method, plus pooled rows over all subsets when there is more than one.
+
+    Pooled: every subset keeps its own models and tuned tau; costs and Δ are averaged over the decision
+    engines of all subsets (weighted by engines), and the bootstrap resamples within each subset and seed.
+    """
     ratios, c_early = cfg["decision"]["ratios"], cfg["decision"].get("c_early", 1.0)
     names = ["point", *[f"lo{level_tag(lv)}" for lv in decision_levels(cfg)]]
-    rows = []
+    load = lambda subset, seed, method: np.load(out / "decision_curves" / f"{subset}_seed{seed}_{method}.npz")
+    groups = {}  # (subset, method) -> {seed: curves}
     for (subset, method), grp in runs.groupby(["subset", "method"], sort=False):
-        curves = [np.load(out / "decision_curves" / f"{subset}_seed{seed}_{method}.npz") for seed in grp["seed"]]
+        groups[(subset, method)] = {seed: load(subset, seed, method) for seed in grp["seed"]}
+    subsets = list(dict.fromkeys(runs["subset"]))
+    if len(subsets) > 1:
+        for method in dict.fromkeys(runs["method"]):
+            seeds = sorted(set.intersection(*(set(groups[(s, method)]) for s in subsets)))
+            groups[(POOLED, method)] = {seed: [groups[(s, method)][seed] for s in subsets] for seed in seeds}
+
+    rows = []
+    for (subset, method), by_seed in groups.items():
+        per_seed = [c if subset == POOLED else [c] for c in by_seed.values()]  # list of subsets per seed
         for name in names:
             row = {"subset": subset, "method": method, "policy": name}
             for ratio in ratios:
-                col = f"cost_{name}_r{ratio:g}"
-                if col not in grp:
-                    continue
-                row[f"cost r{ratio:g}"] = fmt(grp[col].mean(), grp[col].std(ddof=1))
-                row[f"Δ r{ratio:g} [{an['ci']:.0%} CI]"] = (
-                    "-" if name == "point" else fmt_ci(*paired_delta(curves, name, c_early, ratio * c_early, an),
-                                                       digits=1))
+                c_late = ratio * c_early
+                costs = pd.Series([pooled_cost(c, name, c_early, c_late) for c in per_seed])
+                row[f"cost r{ratio:g}"] = fmt(costs.mean(), costs.std(ddof=1))
+                row[f"Δ r{ratio:g} [{an['ci']:.0%} CI]"] = "-" if name == "point" else fmt_ci(
+                    *bootstrap.tuned_delta([strata(c, name, c_early, c_late) for c in per_seed], an["n_boot"],
+                                           an["ci"]), digits=1)
             rows.append(row)
     return pd.DataFrame(rows)
 
@@ -271,12 +294,17 @@ def write_reports(out) -> dict[str, str]:
                 f"Δ: cost of the policy - cost of the point policy on the same decision engines, mean over seeds; "
                 f"negative = cheaper than the point policy. CI: engine-level bootstrap ({an['n_boot']} resamples "
                 f"within each seed) of the validation and the decision engines, with τ re-tuned in every "
-                f"resample, so it includes the uncertainty of the tuned threshold.")
+                f"resample, so it includes the uncertainty of the tuned threshold. `{POOLED}`: the decision "
+                f"engines of all subsets together, each subset with its own models and tuned τ (weighted by "
+                f"engines; resampled within each subset and seed).")
         if "conformal" in set(runs["method"]):
             note += ("\n\n`conformal` has a constant-width interval: its lower bound is the point prediction "
                      "minus a constant, which the tuned τ absorbs, so its true Δ is 0. A nonzero Δ there only "
                      "shows the τ-tuning noise (τ grid of 1 cycle, few validation engines); its CI should "
                      "contain 0. It is a sanity check, not a result.")
+        if "cqr" in set(runs["method"]):
+            note += ("\n\n`cqr` moves the bounds of `quantile` by a constant per level, so in O3 it makes the "
+                     "same decisions as `quantile` up to the same τ-tuning noise.")
         texts["decision.md"] = markdown(decision_table(out, runs, cfg, an)) + "\n\n" + note
 
     boot = test_bootstrap(out, runs, cfg, an)
