@@ -172,8 +172,10 @@ replacement and per failure), so instead of fixing one level we compare the lowe
 90, 95 and 99\,\% intervals.
 With split conformal, the lower bound is the point estimate minus a constant, which the tuned
 $\tau$ absorbs: both policies make the same decisions, so this case is a sanity check of the
-simulation. Only input-dependent widths (Gaussian methods, normalised conformal, quantile
-intervals and CQR) can lead to different decisions.
+simulation. Only input-dependent widths (Gaussian methods, normalised conformal and quantile
+intervals) can lead to different decisions. CQR shifts the quantile bounds by a constant per
+level, so it makes the same decisions as the quantile intervals and differs from them only in
+coverage and width.
 
 % =====================================================================
 \section{Training \& Evaluation}
@@ -201,9 +203,10 @@ counts as calibrated on a subset if the coverage of its 90\,\% interval is withi
 0.90; calibrated methods are ranked by Winkler score, and the most reliable method is calibrated
 on all subsets with the lowest mean rank. For O3 we report the cost of each tuned policy on the
 decision engines and the paired difference $\Delta$ between interval and point policy on the same
-engines. Every seed draws a new engine split and new network initialisations; results are
+engines, per subset and pooled over the decision engines of all four subsets (106 per seed), where
+each subset keeps its own models and tuned $\tau$. Every seed draws a new engine split and new network initialisations; results are
 mean\,$\pm$\,std over three seeds. 95\,\% confidence intervals (CIs) come from an engine-level
-bootstrap with 2000 resamples (engines, not windows, resampled within each seed). For $\Delta$,
+bootstrap with 2000 resamples (engines, not windows, resampled within each seed and subset). For $\Delta$,
 validation and decision engines are both resampled and $\tau$ is re-tuned in every resample, so
 the CI also covers the uncertainty of the tuned threshold.
 
@@ -259,8 +262,9 @@ Sec.~\ref{sec:eval} on all subsets; LightGBM quantile intervals and CQR.}
 \subsection{Maintenance Decision (O3)}
 \begin{table*}[!tb]
   \centering\small
-  \caption{Maintenance cost on the decision engines of FD001, by cost ratio
-    $c_\mathrm{late}/c_\mathrm{early}$, mean over three seeds. Top: cost per engine of the point
+  \caption{Maintenance cost on the decision engines of all four subsets (106 per seed, each subset
+    with its own models and tuned $\tau$), by cost ratio $c_\mathrm{late}/c_\mathrm{early}$, mean
+    over three seeds. Top: cost per engine of the point
     policy, in cycles of unused life. Bottom: $\Delta$, cost of the 90\,\% interval policy minus
     cost of the point policy of the same method on the same engines [95\,\% CI]; negative means the
     interval policy is cheaper.}
@@ -279,7 +283,7 @@ Sec.~\ref{sec:eval} on all subsets; LightGBM quantile intervals and CQR.}
   \end{tabular}
 \end{table*}
 \ph{Cost reduction of the interval policies over the point-estimate policy, number of failures
-and unused life (Table~\ref{tab:o3}); effect of the 95 and 99\,\% lower bounds; other subsets.}
+and unused life (Table~\ref{tab:o3}); effect of the 95 and 99\,\% lower bounds; per-subset results.}
 
 % =====================================================================
 \section{Discussion}
@@ -288,7 +292,8 @@ and unused life (Table~\ref{tab:o3}); effect of the 95 and 99\,\% lower bounds; 
 \paragraph{Limitations.} The data is simulated and the cost model is fixed (linear in unused life,
 one cost per failure). FD001 and FD003 leave only 15 validation and 15 decision engines per seed,
 so the tuned threshold and the costs are noisy; we therefore report paired differences with
-bootstrap CIs rather than differences of mean costs. Conformal calibration uses every window of
+bootstrap CIs rather than differences of mean costs, and pool the decision engines of all subsets
+for the main result. Conformal calibration uses every window of
 the calibration engines; these windows are correlated and not distributed like the last test
 windows, so the coverage guarantee holds only approximately. The networks are trained on 55\,\%
 of the training engines, so their RMSE is not directly comparable to work that trains on all
