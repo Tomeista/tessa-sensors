@@ -29,16 +29,31 @@ One command per results table. Each run covers FD001–FD004 × 3 seeds:
 | TCN deep ensemble (main) | `uv run python -m src.run configs/tcn_ensemble.yaml` | ~6–7 h (FD001: ~17 min per seed; FD002/FD004 are ~3× larger) |
 | LSTM challenger | `uv run python -m src.run configs/lstm_ensemble.yaml` | similar to TCN |
 
-Outputs in `results/<name>/`: `summary.md` (mean ± std over seeds, ready for the paper), `decision.md` (O3: tuned
-τ and maintenance cost per policy and cost ratio), `runs.csv` (every
-metric per subset/seed/method), `summary.csv`, per-engine predictions, the fully resolved `config.yaml` and
-`meta.json` (package versions + git commit). Useful flags: `--subsets FD001`, `--seeds 0`, `--name`,
-`--threads N`, `--set key=value`. Long runs can be split across machines or terminals by subset.
+Outputs in `results/<name>/`, tables ready for the paper:
 
-**Confidence level:** the main prediction interval is 90 % by default. Choose 90, 95 or 99 % with
-`--interval 95` (results go to `results/<name>_ci95/`) or `interval: 95` in a config. It selects the interval of
-the decision policy (`lo95`) and the interval columns of `summary.md` (`cov95`, `width95`, ...). Coverage and
-width are always computed for 50/80/90/95/99 %, so `runs.csv` has all of them.
+| File | Content |
+|---|---|
+| `summary.md` | mean ± std over seeds of the main columns (O1, O2) |
+| `decision.md` | O3: cost per policy (point, lo90, lo95, lo99) and cost ratio, and the paired difference to the point policy with a 95 % engine-level bootstrap CI |
+| `bootstrap.md` | test metrics of the main interval (RMSE, NASA, coverage, width, Winkler) with 95 % bootstrap CIs |
+| `reliability.md` | O2: ranking of the UQ methods by the "most reliable" rule (see Metrics) |
+| `calibration_<subset>.pdf/.png` | calibration curve: nominal vs. empirical coverage per method, test engines (last window) and decision engines (all cycles) |
+
+Raw data behind them: `runs.csv` (every metric per subset/seed/method), `summary.csv`, `calibration.csv`,
+`bootstrap.csv`, per-engine predictions (`predictions/`), the decision outcome of every engine for every τ
+(`decision_curves/`), the fully resolved `config.yaml` and `meta.json` (package versions + git commit).
+The tables and figures are pure post-processing: after changing `analysis` settings or the report code, rebuild
+them in seconds without retraining with `uv run python -m src.report results/<name>`.
+
+Useful flags: `--subsets FD001`, `--seeds 0`, `--name`, `--threads N`, `--set key=value`. Long runs can be split
+across machines or terminals by subset.
+
+**Confidence level:** the main prediction interval is 90 % by default. It only selects the interval columns of
+`summary.md` and `reliability.md` (`cov90`, `width90`, ...): the decision policies of all three levels (`lo90`,
+`lo95`, `lo99`, `decision.levels`) are evaluated in every run, and coverage and width are always computed for
+50/80/90/95/99 %. So **no extra run is needed per level**: every level is already in `runs.csv`,
+`summary.csv` and `decision.md`. `--interval 95` (results go to `results/<name>_ci95/`) retrains everything
+just to change those main columns.
 
 **Ablations** = same config, one value changed:
 
@@ -51,8 +66,8 @@ uv run python -m src.run configs/tcn_ensemble.yaml --set uq.ensemble_size=10 --n
 ## Pipeline
 
 ```
-data/download.py -> src/data.py -> src/models/ -> src/uq.py -> src/evaluate.py, src/decision.py -> results/
-                    shared         gbm|tcn|lstm   intervals     metrics, maintenance cost
+data/download.py -> src/data.py -> src/models/ -> src/uq.py -> src/evaluate.py, src/decision.py -> results/ -> src/report.py
+                    shared         gbm|tcn|lstm   intervals     metrics, maintenance cost             tables, CIs, figures
                                                                 src/artifact.py -> serve/ (FastAPI + Docker)
 ```
 
@@ -98,21 +113,39 @@ All variants come from the same trained networks, so differences are due to the 
 
 - **Point:** RMSE, MAE, NASA score (sum over engines; late predictions are penalised harder than early ones).
 - **Intervals** at 50/80/90/95/99 %: coverage (`cov90` should be ≈ 0.90), mean width, Winkler interval score,
-  calibration error (mean |coverage − level|), NLL and CRPS for the Gaussian methods.
+  calibration error (mean |coverage − level|), NLL and CRPS for the Gaussian methods. On the test engines (last
+  window per engine, official protocol) and, with prefix `dec_`, on every cycle of the held-out decision engines.
+- **Most reliable UQ method** (`reliability.md`): sharpness subject to calibration (Gneiting et al., 2007). A
+  method counts as calibrated on a subset if its mean coverage of the main interval is within
+  ± `analysis.coverage_tol` (0.05) of the nominal level; calibrated methods are ranked by Winkler score, the
+  others after them by their coverage gap. Most reliable = calibrated on every subset, lowest mean rank.
 - **Decision (O3):** each run-to-failure engine is followed cycle by cycle and maintained the first time the
-  statistic drops below τ: the point prediction (`point`, baseline) or the lower bound of the main interval
-  (`lo90`, `lo95` or `lo99`, see `--interval`). Maintenance with r cycles of life left costs c_early · r; a failure (never maintained, or only at the
-  failure cycle) costs c_late, with c_late / c_early ∈ {10, 50, 100}. τ is tuned per method, policy and ratio on
-  the validation engines and the tuned policy is scored on the held-out decision engines, so the interval policy
-  cannot win just by being more cautious. Lower bounds are used unclipped for this (a bound clipped at 0 cannot
-  express "earlier than τ"), so τ may be negative. Columns: `cost_lo90_r50`, `tau_point_r10`, `fail_*`
-  (share of failed engines), `unused_*` (mean unused cycles). Settings in `configs/base.yaml` → `decision`.
+  statistic drops below τ: the point prediction (`point`, baseline) or the lower bound of an interval
+  (`lo90`, `lo95`, `lo99`, all in one run). Maintenance with r cycles of life left costs c_early · r; a failure
+  (never maintained, or only at the failure cycle) costs c_late, with c_late / c_early ∈ {10, 50, 100}. τ is tuned
+  per method, policy and ratio on the validation engines and the tuned policy is scored on the held-out decision
+  engines, so the interval policy cannot win just by being more cautious. Lower bounds are used unclipped for
+  this (a bound clipped at 0 cannot express "earlier than τ"), so τ may be negative. Columns: `cost_lo90_r50`,
+  `tau_point_r10`, `fail_*` (share of failed engines), `unused_*` (mean unused cycles), `delta_lo90_r50` (cost
+  of the interval policy − cost of the point policy on the same engines). Settings in `configs/base.yaml` →
+  `decision`.
+- **Confidence intervals** (`analysis` in `configs/base.yaml`): engine-level bootstrap, 2000 resamples, 95 %.
+  Engines are resampled, never windows. Test metrics: the same engine resample in every seed (the test engines
+  are shared). Decision Δ: validation and decision engines are resampled within each seed and τ is re-tuned in
+  every resample, so the CI includes the uncertainty of the tuned threshold, not only which decision engines
+  were drawn.
 
 ### Known caveats (for the uncertainty and evaluation workstreams)
 
-- Decision costs are noisy: FD001/FD003 have only 15 decision engines per seed, and one failure more or less
-  moves the mean cost by c_late / 15. Compare policies within a seed (same engines) before comparing means, and
-  prefer more seeds or engine-level bootstrap intervals for the paper.
+- Decision costs are noisy: FD001/FD003 have only 15 validation and 15 decision engines per seed (FD002: 39,
+  FD004: 37), and one failure more or less moves the mean cost by c_late / 15. Read the paired Δ and its
+  bootstrap CI in `decision.md`, not the difference of two mean costs. τ itself is uncertain too: with few
+  validation engines a shift of the threshold by less than one cycle can move the optimum (see next point).
+- Plain `conformal` is a sanity check in O3, not a result: its lower bound is the point prediction minus a
+  constant, which the tuned τ absorbs, so its true Δ is 0 (peer feedback W1). A nonzero Δ there shows the
+  τ-tuning noise (τ grid of 1 cycle; in the smoke run lo99 at ratio 50 gave Δ = −1.7 cycles), and its CI should
+  contain 0. The interval policies that can differ from the point policy are the input-dependent ones:
+  `ensemble`, `mc_dropout`, `gaussian`, `ensemble_conformal` (TCN/LSTM) and `quantile`, `cqr` (GBM).
 - Conformal calibration uses all windows of the calibration engines. Windows of one engine are correlated and
   are not distributed exactly like the test engines' last windows, so the coverage guarantee is approximate.
 - Deep models train on 55 % of the training engines (the rest is validation/calibration/decision), so RMSEs are
@@ -168,6 +201,7 @@ RUL_INTERVAL=95 docker compose up             # 95 % intervals by default (90 | 
 | `src/models/` | GBM, TCN, LSTM, training loop | Modelling |
 | `src/uq.py` | ensembles, MC dropout, conformal, CQR | Uncertainty |
 | `src/evaluate.py`, `src/decision.py` | metrics, maintenance cost | Evaluation & decision |
+| `src/report.py`, `src/bootstrap.py` | tables, bootstrap CIs, reliability ranking, calibration figures | Evaluation & decision |
 | `src/run.py`, `src/artifact.py`, `serve/`, `compose.yaml`, `tests/`, README | experiment runner, deployment, reproducibility | Reproducibility & paper |
 | `artifacts/tcn_ensemble/` | served model bundles (5 TCNs + preprocessor + conformal quantiles per subset), git-ignored: train them | Reproducibility & paper |
 | `notebooks/` | exploration only, no result may depend on it | everyone |
