@@ -2,12 +2,15 @@
 import numpy as np
 import pandas as pd
 import pytest
+import yaml
 
-from src import uq
+from src import bootstrap, uq
 from src.data import SENSORS_ALL, SETTINGS, Preprocessor, Windows, make_windows, split_units
-from src.run import load_config
-from src.decision import decision_metrics, policy_cost, trigger_rul, tune_and_score
-from src.evaluate import coverage, nasa_score, winkler_score
+from src.run import load_config, save_predictions
+from src.decision import (decision_evaluation, decision_metrics, policy_cost, save_curves, trigger_rul,
+                          tune_and_score)
+from src.evaluate import coverage, evaluate_prediction, interval_metrics, nasa_score, rmse, winkler_score
+from src.report import fmt, write_reports
 from src.models.gbm import window_features
 
 
@@ -142,6 +145,112 @@ def test_constant_width_interval_policy_matches_point_policy():
     for r in ("r10", "r50"):
         assert m[f"cost_lo90_{r}"] == m[f"cost_point_{r}"]
         assert m[f"tau_lo90_{r}"] == m[f"tau_point_{r}"] - 23
+        assert m[f"delta_lo90_{r}"] == 0
+
+
+def test_decision_evaluation_curves_reproduce_the_tuned_policies():
+    val, dec = run_to_failure([(1, 50), (2, 80)]), run_to_failure([(3, 60), (4, 70), (5, 90)])
+    noisy = lambda w, s: w.rul + np.random.default_rng(s).normal(0, 5, len(w))
+    pred = lambda w, s: uq.gaussian_prediction(noisy(w, s), np.full(len(w), 5.0), [0.9, 0.95])
+    m, curves = decision_evaluation(val, pred(val, 0), dec, pred(dec, 1), ratios=[10, 50], levels=[0.9, 0.95])
+    taus = curves["taus"]
+    assert curves["val__lo95"].shape == (2, len(taus)) and curves["dec__point"].shape == (3, len(taus))
+    for name in ("point", "lo90", "lo95"):
+        for ratio in (10, 50):
+            # the tau tuned on the validation curve and the cost read off the decision curve match the metrics
+            val_cost = policy_cost(curves[f"val__{name}"], 1.0, ratio).mean(0)
+            best = int(np.argmin(val_cost))
+            assert taus[best] == m[f"tau_{name}_r{ratio}"]
+            assert np.isclose(policy_cost(curves[f"dec__{name}"][:, best], 1.0, ratio).mean(), m[f"cost_{name}_r{ratio}"])
+    assert np.isclose(m["delta_lo95_r50"], m["cost_lo95_r50"] - m["cost_point_r50"])
+    assert "delta_point_r50" not in m
+
+
+def test_engine_bootstrap():
+    rng = np.random.default_rng(0)
+    errors = rng.normal(0, 1, (3, 200))  # 3 seeds, the same 200 engines
+    est, lo, hi = bootstrap.shared_engines(errors**2, np.sqrt, n_boot=500)
+    assert np.isclose(est, np.mean([rmse(np.zeros(200), e) for e in errors])) and lo < est < hi
+    assert bootstrap.shared_engines(errors) == bootstrap.shared_engines(errors)  # seeded
+    few, many = bootstrap.shared_engines(errors[:, :20]), bootstrap.shared_engines(rng.normal(0, 1, (3, 2000)))
+    assert many[2] - many[1] < few[2] - few[1]  # more engines -> narrower interval
+
+
+def test_tuned_delta_of_a_shifted_policy_is_zero_in_every_replicate():
+    # lower bound = point - 23 (constant-width interval, whole cycles): re-tuning tau absorbs the shift in every
+    # bootstrap replicate, so the paired difference is exactly 0, interval included
+    val, dec = run_to_failure([(1, 50), (2, 80), (3, 65), (4, 70)]), run_to_failure([(5, 60), (6, 90), (7, 75)])
+    noisy = lambda w, s: w.rul + np.random.default_rng(s).normal(0, 6, len(w))
+    pv = uq.conformal_prediction(noisy(val, 0), 1.0, {0.9: 23.0})
+    pd_ = uq.conformal_prediction(noisy(dec, 1), 1.0, {0.9: 23.0})
+    _, c = decision_evaluation(val, pv, dec, pd_, ratios=[50], levels=[0.9])
+    cost = lambda r: policy_cost(r, 1.0, 50.0)
+    seeds = [[(cost(c["val__lo90"]), cost(c["dec__lo90"]), cost(c["val__point"]), cost(c["dec__point"]))]]
+    assert bootstrap.tuned_delta(seeds, n_boot=300) == (0.0, 0.0, 0.0)
+    # a policy that is worse on every engine gives a clearly positive difference
+    v, d = cost(c["val__point"]), cost(c["dec__point"])
+    assert np.allclose(bootstrap.tuned_delta([[(v + 5, d + 5, v, d)]], n_boot=300), 5.0)
+
+
+def test_pooled_delta_weights_subsets_by_decision_engines():
+    rng = np.random.default_rng(0)
+    taus = 5
+
+    def stratum(n_dec, shift):  # policy a = policy b + shift on every engine and tau
+        val, dec = rng.uniform(0, 10, (4, taus)), rng.uniform(0, 10, (n_dec, taus))
+        return val + shift, dec + shift, val, dec
+
+    small, large = stratum(10, 1.0), stratum(30, 3.0)
+    est, lo, hi = bootstrap.tuned_delta([[small, large]], n_boot=200)
+    assert np.isclose(est, (10 * 1.0 + 30 * 3.0) / 40) and np.isclose(lo, est) and np.isclose(hi, est)
+    # one stratum per seed is the per-subset case; two seeds are averaged
+    assert np.isclose(bootstrap.tuned_delta([[small], [large]], n_boot=200)[0], 2.0)
+
+
+def test_reports_from_a_results_folder(tmp_path):
+    cfg = load_config("configs/gbm.yaml", subsets=["FD001", "FD003"], seeds=[0, 1])
+    cfg["analysis"]["n_boot"] = 200
+    (tmp_path / "predictions").mkdir()
+    (tmp_path / "decision_curves").mkdir()
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
+    rng = np.random.default_rng(0)
+    n = 200  # test set: last window of 200 engines
+    y = rng.uniform(5, 125, n)
+    test = Windows(np.zeros((n, 1, 1), np.float32), y=y, rul=y, unit=np.arange(1, n + 1), cycle=np.full(n, 60))
+    val = run_to_failure([(u, 60 + 5 * u) for u in range(1, 7)])
+    dec = run_to_failure([(u, 50 + 7 * u) for u in range(7, 13)])
+    rows = []
+    for subset in cfg["data"]["subsets"]:
+        for seed in cfg["seeds"]:
+            for method, sigma in (("ensemble", 6.0), ("quantile", 3.0)):
+                pred = lambda w: uq.gaussian_prediction(w.y + rng.normal(0, 6, len(w)), np.full(len(w), sigma),
+                                                        cfg["uq"]["levels"])
+                p_test, p_val, p_dec = pred(test), pred(val), pred(dec)
+                metrics, curves = decision_evaluation(val, p_val, dec, p_dec, **cfg["decision"])
+                rows.append({"subset": subset, "seed": seed, "method": method, **evaluate_prediction(test.y, p_test),
+                             **metrics, **interval_metrics(dec.y, p_dec, prefix="dec_")})
+                save_curves(tmp_path / "decision_curves" / f"{subset}_seed{seed}_{method}.npz", curves)
+                save_predictions(tmp_path / "predictions" / f"{subset}_seed{seed}_{method}.csv", test, p_test)
+    runs = pd.DataFrame(rows)
+    runs.to_csv(tmp_path / "runs.csv", index=False)
+
+    texts = write_reports(tmp_path)
+    assert set(texts) == {"summary.md", "decision.md", "bootstrap.md", "reliability.md"}
+    assert all((tmp_path / f"calibration_{s}.{ext}").exists() for s in ("FD001", "FD003") for ext in ("pdf", "png"))
+    for subset in ("FD001", "FD003", "all (pooled)"):
+        assert all(f"| {subset} | ensemble | {p} |" in texts["decision.md"] for p in ("point", "lo90", "lo95", "lo99"))
+    # the per-subset costs in decision.md are the ones in runs.csv
+    fd001 = runs[(runs.subset == "FD001") & (runs.method == "ensemble")]["cost_lo95_r50"]
+    line = next(row for row in texts["decision.md"].splitlines() if row.startswith("| FD001 | ensemble | lo95 |"))
+    assert line.split(" | ")[5] == fmt(fd001.mean(), fd001.std(ddof=1))  # column "cost r50"
+    # noise sd 6: sigma 6 is calibrated, sigma 3 under-covers badly -> ensemble is the reliable one
+    assert "Most reliable: **ensemble**" in texts["reliability.md"]
+    boot = pd.read_csv(tmp_path / "bootstrap.csv").set_index(["subset", "method", "metric"])
+    for metric in ("rmse", "cov90", "nasa"):  # the bootstrap estimate is the reported mean over seeds
+        est = boot.loc[("FD001", "quantile", metric), "estimate"]
+        sel = (runs.subset == "FD001") & (runs.method == "quantile")
+        assert np.isclose(est, runs.loc[sel, metric].mean(), rtol=1e-3)
+        assert boot.loc[("FD001", "quantile", metric), "ci_low"] <= est <= boot.loc[("FD001", "quantile", metric), "ci_high"]
 
 
 @pytest.mark.parametrize("interval", [90, 95, 99])
@@ -158,9 +267,16 @@ def test_interval_default_and_validation():
     assert cfg["interval"] == 90 and cfg["name"] == "gbm" and "cov90" in cfg["report"]
     with pytest.raises(ValueError, match="interval must be one of"):
         load_config("configs/gbm.yaml", overrides=["interval=80"])
-    # a level missing from uq.levels is added rather than silently unavailable
+    # a level missing from uq.levels is added rather than silently unavailable (0.95 and 0.99: decision levels)
     cfg = load_config("configs/gbm.yaml", overrides=["uq.levels=[0.5, 0.9]"], interval=99)
-    assert cfg["uq"]["levels"] == [0.5, 0.9, 0.99]
+    assert cfg["uq"]["levels"] == [0.5, 0.9, 0.95, 0.99]
+
+
+def test_decision_levels_always_include_the_main_interval():
+    assert load_config("configs/gbm.yaml")["decision"]["levels"] == [0.9, 0.95, 0.99]
+    assert load_config("configs/gbm.yaml", overrides=["decision.levels=[0.95]"])["decision"]["levels"] == [0.9, 0.95]
+    cfg = load_config("configs/gbm.yaml", overrides=["decision.levels=[0.8]", "uq.levels=[0.5, 0.9]"], interval=99)
+    assert cfg["decision"]["levels"] == [0.8, 0.99] and cfg["uq"]["levels"] == [0.5, 0.8, 0.9, 0.99]
 
 
 def test_empty_split_gives_empty_windows():
