@@ -113,6 +113,17 @@ def set_interval(cfg: dict) -> None:
 # predict(X) -> ({method: Prediction}, {method: extra metrics}); it is applied to the test, validation
 # and decision engines, so every UQ method is scored on all of them with the same fitted models.
 
+def setup_cuda() -> None:
+    """Check that a GPU is there and make its kernels deterministic (same GPU + same image = same numbers)."""
+    import torch
+
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")  # needed for deterministic matmuls and LSTMs
+    if not torch.cuda.is_available():
+        raise SystemExit("--device cuda: PyTorch sees no GPU (CPU-only build, or no GPU passed to the container)")
+    torch.use_deterministic_algorithms(True)
+    torch.backends.cudnn.benchmark = False
+
+
 def run_neural(data, cfg, seed):
     import torch
 
@@ -123,7 +134,8 @@ def run_neural(data, cfg, seed):
     y_scale = float(data.rul_cap or data.train.y.max())
     members = []
     for m in range(cfg["uq"]["ensemble_size"]):
-        model = build_neural(cfg["model"], cfg["train"], data.n_features, y_scale, seed=seed * 1000 + m)
+        model = build_neural(cfg["model"], cfg["train"], data.n_features, y_scale, seed=seed * 1000 + m,
+                             device=cfg["runtime"]["device"])
         model.fit(data.train.X, data.train.y, data.val.X, data.val.y)
         best = model.history[model.best_epoch - 1] if model.best_epoch else model.history[-1]
         print(f"    member {m}: best epoch {model.best_epoch:3d}, val RMSE {best['rmse']:.2f}, val NLL {best['nll']:.3f}")
@@ -176,17 +188,19 @@ RUNNERS = {"gbm": run_gbm, "tcn": run_neural, "lstm": run_neural}
 
 # --- output ----------------------------------------------------------------------------------
 
-def environment_info() -> dict:
+def environment_info(device: str = "cpu") -> dict:
     import lightgbm
     import scipy
     import sklearn
 
     info = {"python": platform.python_version(), "platform": platform.platform(), "numpy": np.__version__,
             "pandas": pd.__version__, "scikit-learn": sklearn.__version__, "scipy": scipy.__version__,
-            "lightgbm": lightgbm.__version__}
+            "lightgbm": lightgbm.__version__, "device": device}
     try:
         import torch
         info["torch"] = torch.__version__
+        if device == "cuda":
+            info["gpu"], info["cuda"] = torch.cuda.get_device_name(0), torch.version.cuda
     except ImportError:
         pass
     try:
@@ -223,16 +237,21 @@ def main(argv=None) -> None:
     ap.add_argument("--smoke", action="store_true", help="1 subset, 1 seed, 2 epochs: checks the pipeline end to end")
     ap.add_argument("--threads", type=int, default=max(1, min(8, (os.cpu_count() or 2) // 2)),
                     help="PyTorch CPU threads (default: min(8, cores/2); more threads are often slower for these small nets)")
+    ap.add_argument("--device", choices=("cpu", "cuda"), default="cpu",
+                    help="where the deep models run (default: cpu); the GBM always runs on the CPU")
     args = ap.parse_args(argv)
 
     cfg = load_config(args.config, args.set, args.name, args.subsets, args.seeds, args.smoke, args.interval)
-    cfg["runtime"] = {"threads": args.threads}
+    device = "cpu" if cfg["model"]["type"] == "gbm" else args.device
+    if device == "cuda":
+        setup_cuda()
+    cfg["runtime"] = {"threads": args.threads, "device": device}
     runner = RUNNERS[cfg["model"]["type"]]
     out = ROOT / "results" / cfg["name"]
     (out / "predictions").mkdir(parents=True, exist_ok=True)
     (out / "decision_curves").mkdir(exist_ok=True)
     (out / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
-    (out / "meta.json").write_text(json.dumps(environment_info(), indent=2))
+    (out / "meta.json").write_text(json.dumps(environment_info(device), indent=2))
     data_cfg = {k: v for k, v in cfg["data"].items() if k != "subsets"}
 
     rows = []
