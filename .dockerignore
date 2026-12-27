@@ -1,4 +1,4 @@
-# Allow-list: the image only gets what the API needs (no data, results, models, venv, git history).
+# Allow-list: the images only get what the API and the training need (no data, results, models, venv, git history).
 # The models are not in the image: they are mounted at runtime (see compose.yaml).
 *
 !pyproject.toml
@@ -6,5 +6,7 @@
 !.python-version
 !src/
 !serve/
+!configs/
+!data/download.py
 **/__pycache__
 **/*.pyc
