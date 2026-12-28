@@ -46,10 +46,11 @@ class NeuralRUL:
 
     def __init__(self, net: MeanVarianceNet, y_scale: float = 125.0, lr: float = 1e-3, weight_decay: float = 0.0,
                  batch_size: int = 256, epochs: int = 100, patience: int = 10, beta: float = 0.5,
-                 monitor: str = "nll", seed: int = 0):
+                 monitor: str = "nll", seed: int = 0, device: str = "cpu"):
         if monitor not in ("nll", "rmse"):
             raise ValueError("monitor must be 'nll' or 'rmse'")
-        self.net, self.y_scale, self.seed = net, float(y_scale), seed
+        self.device = torch.device(device)
+        self.net, self.y_scale, self.seed = net.to(self.device), float(y_scale), seed
         self.lr, self.weight_decay, self.batch_size = lr, weight_decay, batch_size
         self.epochs, self.patience, self.beta, self.monitor = epochs, patience, beta, monitor
         self.history: list[dict] = []
@@ -57,13 +58,13 @@ class NeuralRUL:
 
     def fit(self, X: np.ndarray, y: np.ndarray, X_val: np.ndarray, y_val: np.ndarray) -> "NeuralRUL":
         gen = torch.Generator().manual_seed(self.seed)
-        Xt = torch.from_numpy(X)
-        yt = torch.from_numpy((np.asarray(y) / self.y_scale).astype(np.float32))
+        Xt = torch.from_numpy(X).to(self.device)  # the whole training set fits into GPU memory
+        yt = torch.from_numpy((np.asarray(y) / self.y_scale).astype(np.float32)).to(self.device)
         opt = torch.optim.Adam(self.net.parameters(), lr=self.lr, weight_decay=self.weight_decay)
         best, best_state, bad = math.inf, None, 0
         for epoch in range(1, self.epochs + 1):
             self.net.train()
-            perm = torch.randperm(len(Xt), generator=gen)
+            perm = torch.randperm(len(Xt), generator=gen).to(self.device)  # drawn on the CPU: same batches on any device
             total = 0.0
             for i in range(0, len(perm), self.batch_size):
                 idx = perm[i:i + self.batch_size]
@@ -98,19 +99,20 @@ class NeuralRUL:
         self.net.train(mc_dropout)  # train mode only switches dropout on: these nets have no batch norm
         mus, sigmas = [], []
         for i in range(0, len(X), batch_size):
-            mu, sigma = self.net(torch.from_numpy(X[i:i + batch_size]))
-            mus.append(mu.numpy())
-            sigmas.append(sigma.numpy())
+            mu, sigma = self.net(torch.from_numpy(X[i:i + batch_size]).to(self.device))
+            mus.append(mu.cpu().numpy())
+            sigmas.append(sigma.cpu().numpy())
         self.net.eval()
         scale = self.y_scale
         return np.concatenate(mus).astype(np.float64) * scale, np.concatenate(sigmas).astype(np.float64) * scale
 
 
-def build_neural(model_cfg: dict, train_cfg: dict, n_features: int, y_scale: float, seed: int) -> NeuralRUL:
+def build_neural(model_cfg: dict, train_cfg: dict, n_features: int, y_scale: float, seed: int,
+                 device: str = "cpu") -> NeuralRUL:
     """Fresh, seeded mean-variance network for the backbone named in model_cfg['type']."""
     torch.manual_seed(seed)
     np.random.seed(seed)
     params = {k: v for k, v in model_cfg.items() if k != "type"}
     backbone = BACKBONES[model_cfg["type"]](n_features, **params)
     net = MeanVarianceNet(backbone, dropout=params.get("dropout", 0.2))
-    return NeuralRUL(net, y_scale=y_scale, seed=seed, **train_cfg)
+    return NeuralRUL(net, y_scale=y_scale, seed=seed, device=device, **train_cfg)

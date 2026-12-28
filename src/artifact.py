@@ -18,7 +18,8 @@ METHOD = "deep ensemble + normalised split conformal"
 def save_bundle(path, members, preprocessor, model_cfg: dict, window: int, conformal_q: dict, subset: str) -> None:
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
-    torch.save([m.net.state_dict() for m in members], path / "members.pt")
+    # always saved as CPU tensors: the API runs without a GPU
+    torch.save([{k: v.cpu() for k, v in m.net.state_dict().items()} for m in members], path / "members.pt")
     joblib.dump(preprocessor, path / "preprocessor.joblib")
     meta = {"subset": subset, "method": METHOD, "model": model_cfg, "window": window,
             "y_scale": members[0].y_scale, "n_features": len(preprocessor.feature_names),

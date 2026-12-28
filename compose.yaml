@@ -18,3 +18,36 @@ services:
     volumes:
       - ./artifacts:/app/artifacts:ro,z
     restart: unless-stopped
+
+  # Training: docker compose run --rm --build train configs/tcn_ensemble.yaml [--smoke | --subsets FD001 | ...]
+  # The profile keeps it out of `docker compose up`. Data, results and models are written to the host folders.
+  train:
+    profiles: [train]
+    build:
+      context: .
+      dockerfile: serve/Dockerfile
+      target: train
+    image: ie-rul-train:latest
+    volumes:
+      - ./data/raw:/app/data/raw:z
+      - ./results:/app/results:z
+      - ./artifacts:/app/artifacts:z
+
+  # Same training on an NVIDIA GPU, for Docker inside WSL2 (needs only the normal Windows driver):
+  #   docker compose run --rm --build train-gpu configs/tcn_ensemble.yaml
+  train-gpu:
+    profiles: [train]
+    build:
+      context: .
+      dockerfile: serve/Dockerfile
+      target: train-gpu
+    image: ie-rul-train-gpu:latest
+    devices:
+      - /dev/dxg
+    environment:
+      LD_LIBRARY_PATH: /usr/lib/wsl/lib
+    volumes:
+      - /usr/lib/wsl:/usr/lib/wsl:ro
+      - ./data/raw:/app/data/raw
+      - ./results:/app/results
+      - ./artifacts:/app/artifacts

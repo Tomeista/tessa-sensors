@@ -29,6 +29,28 @@ One command per results table. Each run covers FD001–FD004 × 3 seeds:
 | TCN deep ensemble (main) | `uv run python -m src.run configs/tcn_ensemble.yaml` | ~6–7 h (FD001: ~17 min per seed; FD002/FD004 are ~3× larger) |
 | LSTM challenger | `uv run python -m src.run configs/lstm_ensemble.yaml` | similar to TCN |
 
+**In Docker** (no uv or Python needed on the host, downloads the data itself, same arguments as `src.run`):
+
+```bash
+docker compose run --rm --build train configs/tcn_ensemble.yaml --smoke   # quick check
+docker compose run --rm --build train configs/tcn_ensemble.yaml           # full run
+```
+
+**On an NVIDIA GPU** use the service `train-gpu` instead of `train` (Docker inside WSL2, needs only the normal
+Windows driver; the image is ~8 GB larger). The first build downloads several GB; if a download breaks off, run the
+same command again. The GBM always runs on the CPU.
+
+```bash
+docker compose run --rm --build train-gpu configs/tcn_ensemble.yaml
+```
+
+GPU and CPU runs give slightly different numbers, also between GPU models: never mix them in one table.
+`meta.json` records the device.
+
+The image fixes the OS, the libraries, the number of threads (4) and the CPU instruction set, so the host has as
+little influence on the last decimals as possible. This is not a bitwise guarantee across different CPUs: produce
+all numbers of one table on the same machine. `meta.json` has no git commit for Docker runs.
+
 Outputs in `results/<name>/`, tables ready for the paper:
 
 | File | Content |
