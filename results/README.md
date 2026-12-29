@@ -87,7 +87,7 @@ FD002 and FD004.
   the raw files except `predictions/*_dec.csv` (every cycle of the decision engines, about 1 GB). To rebuild the
   reports with `uv run python -m src.report results/<name>`, use that branch. The metrics on the decision engines are
   in `runs.csv` (columns `dec_*`).
-- **Threshold grid:** the 10-seed runs search the decision threshold τ from −300 instead of −100, because some 99 %
+- **Threshold grid:** the 10-seed runs search the decision threshold τ from −300 (now the default) instead of −100, because some 99 %
   lower bounds had reached the edge of the grid. This changes some `lo99` costs of the LSTM; for the GBM and the TCN
   the costs stay the same.
 - **Resumed runs:** `lstm_window50_10seeds` and `tcn_window50_10seeds` were interrupted. The missing subsets and seeds
