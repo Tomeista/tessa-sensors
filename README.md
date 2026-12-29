@@ -21,13 +21,15 @@ Add packages with `uv add <package>` (never `pip install`), so `pyproject.toml` 
 
 ## Reproducing the results
 
-One command per results table. Each run covers FD001–FD004 × 3 seeds:
+One command per results table. Each run covers FD001–FD004 × 10 seeds, as in the paper:
 
-| Table | Command | Runtime (laptop CPU) |
+| Table | Command | Runtime for 3 seeds (laptop CPU) |
 |---|---|---|
-| GBM baseline | `uv run python -m src.run configs/gbm.yaml` | ~4 min |
-| TCN deep ensemble (main) | `uv run python -m src.run configs/tcn_ensemble.yaml` | ~6–7 h (FD001: ~17 min per seed; FD002/FD004 are ~3× larger) |
-| LSTM challenger | `uv run python -m src.run configs/lstm_ensemble.yaml` | similar to TCN |
+| GBM baseline | `uv run python -m src.run configs/gbm.yaml --name gbm_10seeds` | ~4 min |
+| TCN deep ensemble (main) | `uv run python -m src.run configs/tcn_ensemble.yaml --name tcn_10seeds` | ~6–7 h (FD001: ~17 min per seed; FD002/FD004 are ~3× larger) |
+| LSTM challenger | `uv run python -m src.run configs/lstm_ensemble.yaml --name lstm_10seeds` | similar to TCN |
+
+The 3-seed runs in `results/` (without `--name`) used `--seeds 0 1 2 --set decision.tau_min=-100`.
 
 **In Docker** (no uv or Python needed on the host, downloads the data itself, same arguments as `src.run`):
 
@@ -80,9 +82,9 @@ just to change those main columns.
 **Ablations** = same config, one value changed:
 
 ```bash
-uv run python -m src.run configs/tcn_ensemble.yaml --set data.normalization=global --name abl_global_norm
-uv run python -m src.run configs/tcn_ensemble.yaml --set data.window=50 --name abl_window50
-uv run python -m src.run configs/tcn_ensemble.yaml --set uq.ensemble_size=10 --name abl_ensemble10
+uv run python -m src.run configs/tcn_ensemble.yaml --set data.normalization=global --seeds 0 1 2 --name abl_global_norm
+uv run python -m src.run configs/tcn_ensemble.yaml --set data.window=50 --seeds 0 1 2 --name abl_window50
+uv run python -m src.run configs/tcn_ensemble.yaml --set uq.ensemble_size=10 --seeds 0 1 2 --name abl_ensemble10
 ```
 
 ## Pipeline
@@ -194,7 +196,7 @@ saved to `artifacts/tcn_ensemble/<subset>/` (first seed: 5 TCNs + preprocessor +
 ```bash
 uv run python data/download.py
 uv run python -m src.run configs/tcn_ensemble.yaml --subsets FD001 --seeds 0   # ~15–20 min on a laptop CPU
-uv run python -m src.run configs/tcn_ensemble.yaml                            # all subsets + seeds, ~6–7 h
+uv run python -m src.run configs/tcn_ensemble.yaml --seeds 0                  # all subsets (only the first seed is served)
 
 docker compose up --build                     # Docker: mounts ./artifacts, API on http://localhost:8000, docs at /docs
 uv run uvicorn serve.app:app --port 8000      # without Docker, same service
