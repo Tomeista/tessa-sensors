@@ -65,10 +65,12 @@
 
 % =====================================================================
 \begin{abstract}
-  \ph{Problem: point estimates of the remaining useful life (RUL) are hard to act on.
-    Approach: TCN with deep ensembles, MC dropout and conformal prediction on NASA C-MAPSS.
-    Main results: best RMSE, coverage of the 90\,\% intervals, cost reduction of the interval policy.
-    Conclusion in one sentence.}
+  \ph{Problem: point estimates of the remaining useful life (RUL) show no uncertainty; do intervals make
+    maintenance cheaper? Approach: deep ensembles, MC dropout and conformal prediction on a TCN and an LSTM, LightGBM as
+    baseline, NASA C-MAPSS; same decision rule and equally tuned threshold for points and intervals.
+    Main results: LightGBM has the best RMSE on three of four subsets; deep ensembles give the most reliable intervals
+    but no clear saving; only the LightGBM quantile intervals clearly reduce cost.
+    Conclusion in one sentence: compare UQ methods by decision cost, too.}
 \end{abstract}
 
 % =====================================================================
@@ -83,17 +85,12 @@ Our objectives are:
         gradient-boosting baseline and an LSTM challenger;
   \item \textbf{(O2)} a comparison of three families of UQ methods: deep ensembles, Monte Carlo
         dropout and conformal prediction;
-  \item \textbf{(O3)} their effect on maintenance cost, compared with a point-estimate policy with a
-        decision threshold tuned in the same way.
+  \item \textbf{(O3)} their effect on maintenance cost, compared with a point-estimate policy whose
+        decision threshold is tuned in the same way.
 \end{itemize}
 We only use the simulated NASA C-MAPSS turbofan data and a simple cost model; real sensor data, other
 machine types and hyperparameter tuning are out of scope.
-Our main contribution is a comparison of UQ methods by maintenance cost under one decision rule.
-Intervals based on deep ensembles are the most reliable for both networks, still, reliable intervals do not always
-make maintenance cheaper: compared with an equally tuned point policy, deep ensemble intervals give
-no clear saving, and they cost more when a failure is attributed a cost only ten times as much as a cycle of unused
-life. Only the LightGBM quantile intervals clearly reduce cost, although they are the least
-reliable by interval score and their point policy is more expensive to begin with.
+
 
 % =====================================================================
 \section{Related Work}
@@ -151,7 +148,7 @@ policies.
       % ---- evaluation strip ----------------------------------------------
       \node[eval] (e1) at ([yshift=-4pt]b1.south) {same splits,\\ 10 seeds,\\ bootstrap CIs};
       \node[eval] (e2) at ([yshift=-4pt]b2.south) {\textbf{O1}\\ RMSE,\\ NASA score};
-      \node[eval] (e3) at ([yshift=-4pt]b3.south) {\textbf{O2}\\ coverage, width,\\ calibration};
+      \node[eval] (e3) at ([yshift=-4pt]b3.south) {\textbf{O2}\\ coverage,\\ Winkler score};
       \node[eval] (e4) at ([yshift=-4pt]b4.south) {\textbf{O3}\\ cost vs.\\ point estimate};
       \foreach \i in {1,...,4}
       \draw[gray!60, densely dotted] (b\i.south) -- (e\i.north);
@@ -167,28 +164,31 @@ All models share one preprocessing pipeline (Fig.~\ref{fig:method}).
 The TCN~\cite{bai2018} has four residual blocks of dilated causal convolutions, whose receptive field
 covers the whole input window. A linear head on the last time step predicts the
 mean $\mu$ and, through a softplus, the standard deviation $\sigma$ of a Gaussian over the RUL.
-It is trained with $\beta$-NLL~\cite{seitzer2022} ($\beta=0.5$), a variance-weighted Gaussian
-negative log-likelihood (NLL). The challenger is an LSTM with the same head, training and UQ
+It is trained with $\beta$-NLL~\cite{seitzer2022} ($\beta=0.5$), a version of the Gaussian negative
+log-likelihood (NLL) loss that stops the network from hiding large errors behind a large $\sigma$. The challenger is an LSTM with the same head, training and UQ
 methods. The baseline is LightGBM on summary statistics per input channel and window: one model with
 squared loss gives the point prediction, one pair of quantile-loss models per level the interval.
 
 \subsection{Uncertainty Quantification}
-All methods use the same trained networks, so differences come from the UQ method alone. The Gaussian
+For each architecture, all methods use the same trained networks, so differences come from the UQ method alone.
+There are two kinds of uncertainty: aleatoric (noise in the data) and epistemic (the model's own uncertainty). The Gaussian
 methods give the central interval at level
 $1-\alpha$ as $\mu \pm z_{1-\alpha/2}\,\sigma$:
 \begin{itemize}
-  \item \textbf{Single network:} $\mu$ and $\sigma$ of one TCN, i.e.\ aleatoric uncertainty only
+  \item \textbf{Single network:} $\mu$ and $\sigma$ of one network, i.e.\ aleatoric uncertainty only
         (reference).
-  \item \textbf{Deep ensemble}~\cite{lakshminarayanan2017}: five TCNs from different seeds. Their
-        Gaussians are merged by moment matching, $\sigma^2 = \overline{\sigma_m^2} +
+  \item \textbf{Deep ensemble}~\cite{lakshminarayanan2017}: five networks from different seeds. Their
+        Gaussians are combined into one with the same mean and variance as their mixture, $\sigma^2 = \overline{\sigma_m^2} +
           \mathrm{Var}_m(\mu_m)$, i.e.\ aleatoric plus epistemic uncertainty.
-  \item \textbf{MC dropout}~\cite{gal2016}: the single TCN with dropout active at test time,
-        50 stochastic passes merged the same way.
+  \item \textbf{MC dropout}~\cite{gal2016}: the single network with dropout active at test time;
+        50 random passes are combined in the same way.
 \end{itemize}
-Conformal prediction calibrates a width on the calibration engines~\cite{javanmardi2023conformal},
-with the finite-sample quantile $q$ of level $\lceil (n+1)(1-\alpha)\rceil/n$ of the $n$ scores:
+Conformal prediction~\cite{javanmardi2023conformal} measures the errors on calibration engines that the model
+was not trained on, and makes the intervals just wide enough to cover, e.g., 90\,\% of them. Each of the $n$
+calibration windows gets an error score, and $q$ is the quantile of these scores at level
+$\lceil (n+1)(1-\alpha)\rceil/n$:
 \begin{itemize}
-  \item \textbf{Split conformal:} $\mu \pm q$ around the single TCN, with scores $|y-\mu|$.
+  \item \textbf{Split conformal:} $\mu \pm q$ around the single network, with scores $|y-\mu|$.
   \item \textbf{Normalised conformal}~\cite{lei2018}: $\mu \pm q\,\sigma$ around the ensemble, with
         scores $|y-\mu|/\sigma$.
 \end{itemize}
@@ -199,7 +199,7 @@ negative, intervals are clipped at 0 for the interval metrics.
 \subsection{Maintenance Decision}
 \label{sec:decision}
 An interval policy maintains an engine at the first cycle at which the lower bound of its
-prediction interval falls below a threshold~$\tau$, a baseline policy once the point estimate does.
+prediction interval falls below a threshold~$\tau$. The point policy does the same with the point estimate.
 Early maintenance costs $c_\mathrm{early}$ per cycle of unused life
 ($c_\mathrm{early}\cdot\mathrm{RUL}_\mathrm{true}$), an unprevented failure costs
 $c_\mathrm{late}$; we test $c_\mathrm{late}/c_\mathrm{early}\in\{10,50,100\}$. $\tau$ is tuned
@@ -209,8 +209,8 @@ trajectories stop before failure, the simulation uses held-out run-to-failure tr
 as in~\cite{MITICI2023109199}. Mitici et al.\ found the cost-optimal replacement time close to the lower bound
 of the 99\,\% interval, under a different cost model; we therefore compare the lower bounds of the
 90, 95 and 99\,\% intervals.
-With split conformal, the lower bound is the point estimate minus a constant, which the tuned
-$\tau$ absorbs: both policies make the same decisions, so this case is a sanity check of the
+With split conformal, the lower bound is the point estimate minus a constant, so tuning
+$\tau$ cancels it out: both policies make the same decisions, and this case is a sanity check of the
 simulation. Only input-dependent widths (Gaussian methods, normalised conformal and quantile
 intervals) can lead to different decisions.
 
@@ -224,25 +224,26 @@ operating condition (training statistics only). Inputs are 30-cycle sliding wind
 cycles~\cite{LI20181} in training and test. All models use early stopping on the validation engines; layer
 sizes and training settings are in the repository.
 
-We report RMSE and NASA score~\cite{4711414} on the last test window per engine (official
-protocol). For the intervals we report coverage, mean width and the Winkler interval
-score~\cite{gneiting2007scoring}, mainly at 90\,\%,
-both on the last test window per engine and on every cycle of the decision engines. The Winkler score is
-the interval width plus a penalty proportional to the distance by which the interval misses the true RUL;
-lower is better. The most
-reliable UQ method is chosen by sharpness subject to calibration~\cite{gneiting2007}: a method
-counts as calibrated on a subset if the coverage of its 90\,\% interval is within $\pm 0.05$ of
-0.90; calibrated methods are ranked by Winkler score, and the most reliable method is calibrated
-on all subsets with the lowest mean rank. For O3 we report the cost of each tuned policy on the
-decision engines and the paired difference $\Delta$ between interval and point policy on the same
-engines, per subset and pooled over the decision engines of all four subsets.
-Each of the ten seeds draws a new engine split and new network initialisations. 95\,\% confidence intervals (CIs) come from an engine-level
-bootstrap with 2000 resamples (engines, not windows, resampled within each seed and subset). For $\Delta$,
-validation and decision engines are both resampled and $\tau$ is re-tuned in every resample.
+We report RMSE and NASA score~\cite{4711414}, which punishes late predictions more than early ones, on the
+last test window per engine (official protocol). For the intervals we report coverage, the share of true
+values inside the interval, and the Winkler interval score~\cite{gneiting2007scoring}: the interval width plus
+a penalty proportional to the distance by which the interval misses the true RUL; lower is better. We compute
+both at 90\,\% on the last test window per engine.
+
+To choose the most reliable UQ method, we take the methods with correct coverage and pick the one with the best
+Winkler score~\cite{gneiting2007}. A method counts as calibrated on a subset if the coverage of its 90\,\%
+interval is within $\pm 0.05$ of 0.90. The most reliable method is calibrated on all subsets and has the lowest
+mean rank by Winkler score.
+
+For O3 we report the cost of the tuned policies on the decision engines and the paired difference $\Delta$
+between interval and point policy on the same engines, pooled over all four subsets. Each of the ten seeds draws
+a new engine split and new network initialisations. The 95\,\% confidence intervals (CIs) come from a bootstrap:
+we redraw the engines (not the windows) 2000 times with replacement within each seed and subset, and recompute
+the result each time. For $\Delta$, we redraw both validation and decision engines and tune $\tau$ again each time.
 
 % =====================================================================
 \section{Results}
-
+\label{sec:results}
 \subsection{Point Prediction (O1)}
 \begin{table}[!htb]
   \centering\footnotesize\setlength{\tabcolsep}{3.5pt}
@@ -264,40 +265,49 @@ validation and decision engines are both resampled and $\tau$ is re-tuned in eve
     \bottomrule
   \end{tabular}
 \end{table}
-LightGBM has the lowest RMSE and NASA score on three of the four subsets (Table~\ref{tab:o1}). The LSTM is
-close behind and slightly better on FD004. The TCN is best on no subset.
+LightGBM has the lowest RMSE and NASA score on three of the four subsets (Table~\ref{tab:o1}). In RMSE,
+the LSTM is close behind and slightly better on FD004, but its NASA score is much worse on FD001 and FD002. The TCN is best on no subset. RMSE is in cycles,
+so typical errors are 13 to 18 cycles.
+
+With 50 instead of 30 cycles, the TCN improves to a mean RMSE of 14.4 (from 15.7); our O2 and O3 findings for the ensembles stay the same.
 \subsection{Uncertainty Quantification (O2)}
 \begin{table}[!htb]
   \centering\footnotesize\setlength{\tabcolsep}{2.5pt}
-  \caption{Coverage [95\,\% CI], mean width and Winkler score of the TCN's 90\,\% intervals
-    on the FD001 test engines, mean over ten seeds; NLL only for the Gaussian methods (--: not
-    defined). Bold: best value (coverage: closest to 0.90).}
+  \caption{90\,\% intervals on the test engines: lowest to highest coverage over the four subsets, and
+    mean Winkler score over the subsets (lower is better); each value is a mean over ten seeds.
+    $\dagger$: not calibrated on at least one subset (coverage outside 0.85--0.95). Bold: most reliable
+    method per network.}
   \label{tab:o2}
   \begin{tabular}{@{}lcccc@{}}
     \toprule
-    Method           & Coverage                      & Width         & Winkler       & NLL           \\
+                     & \multicolumn{2}{c}{TCN} & \multicolumn{2}{c}{LSTM}                                          \\
+    \cmidrule(lr){2-3}\cmidrule(l){4-5}
+    Method           & Coverage                & Winkler                  & Coverage               & Winkler       \\
     \midrule
-    Single network   & \textbf{0.914} [0.868, 0.951] & 48.4          & 63.6          & 4.02          \\
-    Deep ensemble    & 0.940 [0.894, 0.978]          & 51.6          & 62.6          & \textbf{4.00} \\
-    MC dropout       & 0.948 [0.913, 0.979]          & 57.5          & 67.0          & 4.08          \\
-    Split conformal  & 0.917 [0.873, 0.957]          & 51.8          & 67.2          & --            \\
-    Norm.\ conformal & 0.926 [0.878, 0.966]          & \textbf{46.4} & \textbf{61.4} & --            \\
+    Single network   & 0.884--0.946            & 66.9                     & 0.840--0.917$^\dagger$ & 64.6          \\
+    Deep ensemble    & 0.903--0.963$^\dagger$  & 64.6                     & 0.895--0.928           & \textbf{60.4} \\
+    MC dropout       & 0.919--0.967$^\dagger$  & 69.0                     & 0.889--0.938           & 63.8          \\
+    Split conformal  & 0.875--0.929            & 72.4                     & 0.883--0.929           & 68.3          \\
+    Norm.\ conformal & 0.860--0.932            & \textbf{64.6}            & 0.880--0.919           & 60.7          \\
     \bottomrule
   \end{tabular}
 \end{table}
-On FD001, all methods are calibrated by our criterion and tend to over-cover, so they differ mainly in how
-much width they need (Table~\ref{tab:o2}). MC dropout reaches its high coverage only with the widest
-intervals. Split conformal is well calibrated, but its constant width ignores that some
-predictions are harder than others: it scores worse than the single network, although both use the same
-point prediction. Normalised conformal prediction combines both strengths: the ensemble adapts the width to the
-input, and the conformal step removes excess width.
+The most reliable intervals of both networks come from a deep ensemble: with a conformal step for the TCN,
+without it for the LSTM (Table~\ref{tab:o2}).
 
-Over all subsets, the rule in Sec.~\ref{sec:eval} selects normalised conformal prediction for the TCN and
-the plain deep ensemble for the LSTM. The most reliable intervals of both networks thus rest on an
-ensemble. The conformal step improves the Winkler score only on the subsets where the ensemble over-covers most,
-which is why it helps the TCN more than the LSTM. For LightGBM, split conformal is the
-most reliable method. Its quantile intervals are much wider and have the worst Winkler score of all methods
-(mean over the subsets 80.1, against 63.6 for split conformal), and CQR hardly improves them.
+For the TCN, the plain ensemble and normalised conformal prediction have the same mean Winkler score (64.6), but
+the plain ensemble covers too much on FD002 (0.963) and does not qualify. The conformal step corrects this
+by narrowing the intervals. The LSTM ensemble is already calibrated on all subsets, so the conformal
+step brings no gain (60.7 against 60.4).
+
+The other methods score worse for both networks. Split conformal has the worst score: its coverage is good,
+but its width is constant, whether a prediction is easy or hard.
+
+For LightGBM, split conformal is the most reliable method (Winkler score 63.6), while the
+quantile intervals are much wider and score worst of all methods (80.1). Conformalising them (CQR) corrects the
+coverage on FD004 (0.839 to 0.851) but hardly improves the score.
+
+
 
 \subsection{Maintenance Decision (O3)}
 \begin{table*}[!tb]
@@ -307,70 +317,71 @@ most reliable method. Its quantile intervals are much wider and have the worst W
     over ten seeds. Per model, first row: cost per engine of the point
     policy, in cycles of unused life. Below: $\Delta$, cost of the 90\,\% interval policy minus
     cost of the point policy of the same method on the same engines [95\,\% CI]; negative means the
-    interval policy is cheaper. Bold: 95\,\% CI entirely below 0.}
+    interval policy is cheaper. Bold: 95\,\% CI excludes 0.}
   \label{tab:o3}
   \begin{tabular}{@{}lccc@{}}
     \toprule
-    Policy                                  & 10                               & 50                               & 100                              \\
+    Policy                                                    & 10                               & 50                               & 100                              \\
     \midrule
-    TCN: point (ensemble mean)              & 5.9                              & 9.1                              & 11.1                             \\
+    TCN: point (ensemble mean)                                & 5.9                              & 9.1                              & 11.1                             \\
     \midrule
-    $\Delta$ deep ensemble                  & $1.1$ [$0.8$, $1.8$]             & $0.8$ [$-0.2$, $1.9$]            & $0.2$ [$-1.4$, $1.9$]            \\
-    $\Delta$ MC dropout                     & $0.7$ [$0.3$, $1.3$]             & $0.5$ [$-0.7$, $1.5$]            & $0.1$ [$-1.5$, $2.2$]            \\
-    $\Delta$ normalised conformal           & $0.8$ [$0.5$, $1.4$]             & $0.1$ [$-0.7$, $1.3$]            & $-0.4$ [$-2.0$, $1.2$]           \\
-    $\Delta$ split conformal (sanity check) & $-0.1$ [$-0.2$, $0.1$]           & $0.3$ [$-0.7$, $0.5$]            & $0.0$ [$-1.0$, $0.8$]            \\
+    $\Delta$ deep ensemble                                    & $\mathbf{1.1}$ [$0.8$, $1.8$]    & $0.8$ [$-0.2$, $1.9$]            & $0.2$ [$-1.4$, $1.9$]            \\
+    $\Delta$ MC dropout (own point policy)                    & $\mathbf{0.7}$ [$0.3$, $1.3$]    & $0.5$ [$-0.7$, $1.5$]            & $0.1$ [$-1.5$, $2.2$]            \\
+    $\Delta$ normalised conformal                             & $\mathbf{0.8}$ [$0.5$, $1.4$]    & $0.1$ [$-0.7$, $1.3$]            & $-0.4$ [$-2.0$, $1.2$]           \\
+    $\Delta$ split conformal (sanity check; own point policy) & $-0.1$ [$-0.2$, $0.1$]           & $0.3$ [$-0.7$, $0.5$]            & $0.0$ [$-1.0$, $0.8$]            \\
     \midrule
-    LSTM: point (ensemble mean)             & 5.8                              & 9.1                              & 11.2                             \\
-    $\Delta$ deep ensemble                  & $0.8$ [$0.4$, $1.5$]             & $-0.5$ [$-1.1$, $0.9$]           & $-1.0$ [$-2.5$, $0.8$]           \\
+    LSTM: point (ensemble mean)                               & 5.8                              & 9.1                              & 11.2                             \\
+    $\Delta$ deep ensemble                                    & $\mathbf{0.8}$ [$0.4$, $1.5$]    & $-0.5$ [$-1.1$, $0.9$]           & $-1.0$ [$-2.5$, $0.8$]           \\
     \midrule
-    LightGBM: point                         & 6.7                              & 12.7                             & 14.3                             \\
-    $\Delta$ quantile intervals             & $\mathbf{-0.7}$ [$-1.4$, $-0.2$] & $\mathbf{-4.3}$ [$-5.2$, $-2.9$] & $\mathbf{-4.6}$ [$-7.6$, $-3.4$] \\
+    LightGBM: point                                           & 6.7                              & 12.7                             & 14.3                             \\
+    $\Delta$ quantile intervals                               & $\mathbf{-0.7}$ [$-1.4$, $-0.2$] & $\mathbf{-4.3}$ [$-5.2$, $-2.9$] & $\mathbf{-4.6}$ [$-7.6$, $-3.4$] \\
     \bottomrule
   \end{tabular}
 \end{table*}
-For the networks, better intervals do not lead to cheaper maintenance (Table~\ref{tab:o3}). When failures are
-cheap (ratio 10), acting on the deep ensemble intervals is clearly more expensive than acting on the point
-estimate, because more engines fail while the unused life stays about the same. At ratio 50, the
-interval policies trade fewer failures for more unused life, and at ratios 50 and 100 there is no clear
-difference in cost. More
-caution does not help either: at ratio 50, the 99\,\% lower bound is clearly more expensive than the point
-policy for both ensembles ($\Delta=8.3$ [7.1, 9.8] for the TCN, 2.1 [0.8, 3.2] for the LSTM). Split conformal
-behaves as expected in the sanity check, with no clear difference at any ratio.
+Only the LightGBM quantile intervals make maintenance cheaper; the more reliable intervals of the networks do
+not (Table~\ref{tab:o3}). We call a difference clear if its 95\,\% CI excludes 0.
 
-Only the LightGBM quantile intervals clearly reduce cost, at all three ratios, although they have the worst
-Winkler score in O2. At ratio 50, they reduce both failures (from 9.2 to 3.4\,\% of engines) and unused life
-(from 8.1 to 6.7 cycles per engine, counting failed engines as 0). Part of this gain is catching up, as the
-LightGBM point policy is the most expensive one at every ratio. Interval quality and decision value are
-therefore different things: a good Winkler score does not guarantee cheaper maintenance, and a poor one does
-not rule it out.
+For the networks, acting on the deep ensemble intervals is clearly more expensive at ratio 10: more engines
+fail, while the unused life stays about the same. At ratios 50 and 100 there is no clear difference: at
+ratio 50, fewer failures come with more unused life. A higher interval level does not help the ensembles: at ratio 50, the 95\,\% lower bound is not
+cheaper ($\Delta=2.0$ [0.9, 3.2] for the TCN, 0.0 [$-0.5$, 1.6] for the LSTM), and the 99\,\% lower bound is clearly
+more expensive ($\Delta=8.3$ [7.1, 9.8] and 2.1 [0.8, 3.2]). Split conformal passes the sanity check.
+
+The LightGBM quantile intervals clearly reduce cost at all three ratios, despite the worst Winkler score on the test engines.
+At ratio 50, cost falls by a third (from 12.7 to 8.4), with fewer failures (9.2 to 3.4\,\% of engines) and less
+unused life (8.1 to 6.7 cycles per engine, counting failed engines as 0). Part of this gain comes from a weak starting point, as
+the LightGBM point policy is the most expensive one at every ratio. A good Winkler score therefore does not
+guarantee cheaper maintenance, and a poor one does not rule it out.
 
 % =====================================================================
 \section{Discussion}
-\ph{Interpretation of the results with respect to the research question.}
+\ph{Answer both research questions: which UQ method is most reliable, and does acting on intervals cost less?
+  Why do reliable intervals not save money (possible reason, not proven: the tuned $\tau$ already gives the point policy a
+  safety margin)? Why do the LightGBM intervals help (weak point policy, separately trained quantile models)?
+  Compare with Lee and Mitici (29.3\,\% saving, but against replacement at the mean predicted RUL). No new results here.}
 
 \paragraph{Limitations.} With only 15 validation and 15 decision engines per seed on FD001 and FD003,
 costs are noisy, so our main result pools all subsets. As windows of the same engine are correlated, the
 conformal coverage guarantee holds only approximately.
 
 % =====================================================================
-\section{Conclusion}
-\ph{Answer to the research question.} Future work: a time-series foundation model as further
-challenger, and monitoring coverage on new engines to recalibrate the conformal step without
-retraining.
-
-% =====================================================================
 \section{Reproducibility \& Deployment}
 Code: \url{https://github.com/Tomeista/tessa-sensors} (pinned dependencies, fixed seeds);
 the public C-MAPSS data is fetched by a script and checked against SHA-256 hashes. One command per
-results table reproduces all numbers; tables, CIs and figures are rebuilt from the saved
+model repeats its runs (ten seeds, $\tau$ searched from $-300$; see the README), with small numerical
+differences between machines; tables, CIs and figures are rebuilt from the saved
 predictions without retraining. The TCN ensemble with normalised conformal intervals is served via
 FastAPI in Docker: the sensor history of one engine in, the RUL, a 90, 95 or 99\,\% interval and
 $\sigma$ out.
 
 % =====================================================================
+\section{Conclusion}
+Deep ensembles give the most reliable intervals, but not clearly cheaper maintenance than a point policy tuned in the same way. Only the LightGBM quantile intervals reduced cost, despite the worst interval score on the test engines. UQ methods for maintenance should therefore also be compared by decision cost. Future work: real sensor data, and monitoring coverage on new engines to recalibrate the conformal step without retraining.
+
+% =====================================================================
 \section{AI Usage Statement}
-Claude (Anthropic) was used to draw the TikZ figure from our description and to proofread
-this sketch (Claude Opus 5.5). We checked all content
+Claude (Anthropic) was used to draw the TikZ figure from our description, text generation in Sec. \ref{sec:results} and \ref{sec:eval} and to proofread
+this paper (Claude Opus 5.5). We checked all content
 and are responsible for it.
 
   % =====================================================================
