@@ -1,0 +1,393 @@
+\documentclass[10pt,twocolumn,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[a4paper,margin=1.6cm,columnsep=0.6cm]{geometry}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xurl}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage{caption}
+\captionsetup{font=footnotesize,labelfont=bf,skip=2pt}
+\setlength{\textfloatsep}{6pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{6pt plus 2pt minus 2pt}
+\setlength{\intextsep}{4pt plus 2pt minus 2pt}
+
+% ---- compact layout -------------------------------------------------
+\titleformat{\section}{\normalsize\bfseries}{\thesection}{0.5em}{}
+\titlespacing*{\section}{0pt}{0.8ex plus 0.3ex}{0.4ex}
+\titleformat{\subsection}{\normalsize\bfseries\itshape}{\thesubsection}{0.5em}{}
+\titlespacing*{\subsection}{0pt}{0.6ex plus 0.3ex}{0.3ex}
+\titlespacing*{\paragraph}{0pt}{0.4ex plus 0.2ex}{0.5em}
+\setlist{nosep,leftmargin=*}
+\setlength{\parskip}{0pt}
+
+% ---- placeholder macro (gray italic so leftovers are easy to spot) ---
+\newcommand{\ph}[1]{\textcolor{gray}{\textit{[#1]}}}
+
+% ---- compact bibliography -------------------------------------------
+\renewcommand{\bibsection}{\section*{References}}
+\setlength{\bibsep}{0pt}
+\renewcommand{\bibfont}{\footnotesize}
+\newcommand{\doi}[1]{\href{https://doi.org/#1}{doi:\,#1}}
+
+% ---- title block ----------------------------------------------------
+\makeatletter
+\newcommand{\@affiliation}{}
+\newcommand{\affiliation}[1]{\renewcommand{\@affiliation}{#1}}
+\renewcommand{\maketitle}{%
+  \twocolumn[{%
+    \begin{center}
+      {\Large\bfseries \@title\par}\vspace{0.4ex}
+      {\normalsize \@author\par}\vspace{0.2ex}
+      {\small \@affiliation\par}\vspace{0.2ex}
+      {\small \@date\par}
+    \end{center}\vspace{0.6ex}
+  }]}
+\makeatother
+
+\title{Uncertainty-Aware RUL Prediction for Predictive Maintenance}
+\author{Tobias Dietze, Tobias Meier, Daria Samsonova, Srisharanya Vobblisetty}
+\affiliation{DHBW Mannheim / Intelligence Engineering}
+\date{Full Version, 10.01.2027}
+
+\begin{document}
+\maketitle
+
+% =====================================================================
+\begin{abstract}
+  \ph{Problem: point estimates of the remaining useful life (RUL) show no uncertainty; do intervals make
+    maintenance cheaper? Approach: deep ensembles, MC dropout and conformal prediction on a TCN and an LSTM, LightGBM as
+    baseline, NASA C-MAPSS; same decision rule and equally tuned threshold for points and intervals.
+    Main results: LightGBM has the best RMSE on three of four subsets; deep ensembles give the most reliable intervals
+    but no clear saving; only the LightGBM quantile intervals clearly reduce cost.
+    Conclusion in one sentence: compare UQ methods by decision cost, too.}
+\end{abstract}
+
+% =====================================================================
+\section{Introduction}
+Maintenance decisions depend on the remaining useful life (RUL), but a point estimate does not show
+uncertainty. Prediction intervals do, yet it is unclear whether they also lead to cheaper
+decisions. We ask which uncertainty quantification (UQ) method gives the most reliable
+RUL intervals, and whether acting on them costs less than acting on point predictions.
+Our objectives are:
+\begin{itemize}
+  \item \textbf{(O1)} a temporal convolutional network (TCN) for RUL, tested against a
+        gradient-boosting baseline and an LSTM challenger;
+  \item \textbf{(O2)} a comparison of three families of UQ methods: deep ensembles, Monte Carlo
+        dropout and conformal prediction;
+  \item \textbf{(O3)} their effect on maintenance cost, compared with a point-estimate policy whose
+        decision threshold is tuned in the same way.
+\end{itemize}
+We only use the simulated NASA C-MAPSS turbofan data and a simple cost model; real sensor data, other
+machine types and hyperparameter tuning are out of scope.
+
+
+% =====================================================================
+\section{Related Work}
+Data-driven RUL prediction is commonly benchmarked on C-MAPSS, simulated run-to-failure data of
+turbofan engines~\cite{4711414}. Deep models on sliding windows, such as CNNs~\cite{LI20181}, are
+standard for this task but only produce point estimates. Basora et al.~\cite{BASORA2025110513}
+benchmark UQ methods for deep prognostics, including deep ensembles and Monte Carlo (MC) dropout.
+Conformal prediction has been used to wrap RUL predictors in intervals with coverage
+guarantees~\cite{javanmardi2023conformal,robinson2026riskaware}. Mitici et
+al.~\cite{MITICI2023109199} plan replacements from probabilistic RUL prognostics,
+but do not compare with a point-estimate policy. Lee and
+Mitici~\cite{LEE2023108908} report 29.3\,\% lower cost for a reinforcement learning policy on RUL
+distributions than for replacement at the mean predicted RUL. Kamariotis et
+al.~\cite{KAMARIOTIS2024109723} assess prognostic algorithms by their effect on maintenance cost, and
+Xie et al.~\cite{xie2025} reduce cost despite higher prediction errors by training directly on the
+maintenance objective. To our knowledge, UQ methods have not been compared by
+maintenance cost under one decision rule whose threshold is tuned equally for point and interval
+policies.
+
+% =====================================================================
+\section{Approach}
+\begin{figure}[!htb]
+  \centering\hyphenpenalty=10000
+  \newcommand{\role}[1]{\hfill{\tiny\itshape #1}}
+  \newcommand{\sub}[1]{\hspace*{4.5pt}{\itshape #1}}
+  \newcommand{\bfont}{\fontsize{6.5}{7.6}\selectfont}
+  \resizebox{\columnwidth}{!}{\begin{tikzpicture}[
+      font=\bfont, node distance=0pt,
+      head/.style={draw=#1!70!black, fill=#1!25, text width=1.85cm, align=center,
+          inner sep=1.5pt, text height=1.6ex, text depth=0.35ex, font=\scriptsize\bfseries},
+      body/.style={draw=#1!70!black, fill=#1!6, text width=1.85cm, align=left,
+          inner sep=1.5pt, minimum height=1.48cm, anchor=north},
+      eval/.style={draw=gray!70, dashed, fill=gray!8, text width=1.85cm, align=center,
+          inner sep=1.5pt, minimum height=0.95cm, anchor=north},
+      flow/.style={-{Stealth[length=3pt]}, thick, gray!60!black},
+      ]
+      % ---- stage headers --------------------------------------------------
+      \node[head=blue]                         (h1) {Data};
+      \node[head=teal,   right=0.2cm of h1]    (h2) {Models};
+      \node[head=orange, right=0.2cm of h2]    (h3) {Uncertainty};
+      \node[head=red,    right=0.2cm of h3]    (h4) {Decision};
+      % ---- stage bodies (equal height so arrows stay straight) ------------
+      \node[body=blue]   (b1) at (h1.south) {C-MAPSS\\ FD001--004\\
+        $\cdot$ normalisation\\ $\cdot$ windowing\\ $\cdot$ RUL cap 125};
+      \node[body=teal]   (b2) at (h2.south) {$\cdot$ LightGBM\role{base}\\
+        $\cdot$ \textbf{TCN}\role{main}\\ \sub{head: $\mu,\sigma^2$}\\
+        $\cdot$ LSTM\\ \mbox{}\role{challenger}};
+      \node[body=orange] (b3) at (h3.south) {$\cdot$ deep ensemble\\ \sub{5 networks}\\
+        $\cdot$ MC dropout\\ $\cdot$ conformal\\ \sub{plain, norm.}};
+      \node[body=red]    (b4) at (h4.south) {RUL $+$ interval\\ (90/95/99\,\%)\\[1pt]
+        maintain if\\ lower bd.\ $<\tau$\\[1pt]
+        \mbox{$c_\mathrm{late}\gg c_\mathrm{early}$}};
+      \foreach \a/\b in {b1/b2, b2/b3, b3/b4}
+      \draw[flow] (\a.east) -- (\b.west);
+      % ---- evaluation strip ----------------------------------------------
+      \node[eval] (e1) at ([yshift=-4pt]b1.south) {same splits,\\ 10 seeds,\\ bootstrap CIs};
+      \node[eval] (e2) at ([yshift=-4pt]b2.south) {\textbf{O1}\\ RMSE,\\ NASA score};
+      \node[eval] (e3) at ([yshift=-4pt]b3.south) {\textbf{O2}\\ coverage,\\ Winkler score};
+      \node[eval] (e4) at ([yshift=-4pt]b4.south) {\textbf{O3}\\ cost vs.\\ point estimate};
+      \foreach \i in {1,...,4}
+      \draw[gray!60, densely dotted] (b\i.south) -- (e\i.north);
+    \end{tikzpicture}}
+  \caption{Pipeline (top) and per-stage evaluation (dashed).}
+  \label{fig:method}
+\end{figure}
+
+All models share one preprocessing pipeline (Fig.~\ref{fig:method}).
+
+\subsection{Models}
+\label{sec:models}
+The TCN~\cite{bai2018} has four residual blocks of dilated causal convolutions, whose receptive field
+covers the whole input window. A linear head on the last time step predicts the
+mean $\mu$ and, through a softplus, the standard deviation $\sigma$ of a Gaussian over the RUL.
+It is trained with $\beta$-NLL~\cite{seitzer2022} ($\beta=0.5$), a version of the Gaussian negative
+log-likelihood (NLL) loss that stops the network from hiding large errors behind a large $\sigma$. The challenger is an LSTM with the same head, training and UQ
+methods. The baseline is LightGBM on summary statistics per input channel and window: one model with
+squared loss gives the point prediction, one pair of quantile-loss models per level the interval.
+
+\subsection{Uncertainty Quantification}
+For each architecture, all methods use the same trained networks, so differences come from the UQ method alone.
+There are two kinds of uncertainty: aleatoric (noise in the data) and epistemic (the model's own uncertainty). The Gaussian
+methods give the central interval at level
+$1-\alpha$ as $\mu \pm z_{1-\alpha/2}\,\sigma$:
+\begin{itemize}
+  \item \textbf{Single network:} $\mu$ and $\sigma$ of one network, i.e.\ aleatoric uncertainty only
+        (reference).
+  \item \textbf{Deep ensemble}~\cite{lakshminarayanan2017}: five networks from different seeds. Their
+        Gaussians are combined into one with the same mean and variance as their mixture, $\sigma^2 = \overline{\sigma_m^2} +
+          \mathrm{Var}_m(\mu_m)$, i.e.\ aleatoric plus epistemic uncertainty.
+  \item \textbf{MC dropout}~\cite{gal2016}: the single network with dropout active at test time;
+        50 random passes are combined in the same way.
+\end{itemize}
+Conformal prediction~\cite{javanmardi2023conformal} measures the errors on calibration engines that the model
+was not trained on, and makes the intervals just wide enough to cover, e.g., 90\,\% of them. Each of the $n$
+calibration windows gets an error score, and $q$ is the quantile of these scores at level
+$\lceil (n+1)(1-\alpha)\rceil/n$:
+\begin{itemize}
+  \item \textbf{Split conformal:} $\mu \pm q$ around the single network, with scores $|y-\mu|$.
+  \item \textbf{Normalised conformal}~\cite{lei2018}: $\mu \pm q\,\sigma$ around the ensemble, with
+        scores $|y-\mu|/\sigma$.
+\end{itemize}
+For LightGBM we report the raw quantile intervals, their conformalised version
+(CQR~\cite{romano2019}) and split conformal around its point prediction. Since the RUL cannot be
+negative, intervals are clipped at 0 for the interval metrics.
+
+\subsection{Maintenance Decision}
+\label{sec:decision}
+An interval policy maintains an engine at the first cycle at which the lower bound of its
+prediction interval falls below a threshold~$\tau$. The point policy does the same with the point estimate.
+Early maintenance costs $c_\mathrm{early}$ per cycle of unused life
+($c_\mathrm{early}\cdot\mathrm{RUL}_\mathrm{true}$), an unprevented failure costs
+$c_\mathrm{late}$; we test $c_\mathrm{late}/c_\mathrm{early}\in\{10,50,100\}$. $\tau$ is tuned
+separately per method, policy and ratio on the validation engines, so the interval policy cannot win just by
+being more cautious. As C-MAPSS test
+trajectories stop before failure, the simulation uses held-out run-to-failure training engines,
+as in~\cite{MITICI2023109199}. Mitici et al.\ found the cost-optimal replacement time close to the lower bound
+of the 99\,\% interval, under a different cost model; we therefore compare the lower bounds of the
+90, 95 and 99\,\% intervals.
+With split conformal, the lower bound is the point estimate minus a constant, so tuning
+$\tau$ cancels it out: both policies make the same decisions, and this case is a sanity check of the
+simulation. Only input-dependent widths (Gaussian methods, normalised conformal and quantile
+intervals) can lead to different decisions.
+
+% =====================================================================
+\section{Training \& Evaluation}
+\label{sec:eval}
+We use the official train/test split. The training engines are split by engine (not by window)
+to avoid leakage: 55\,\% for training, 15\,\% for validation (early stopping, tuning~$\tau$),
+15\,\% for calibration (conformal) and 15\,\% for the decision simulation. We use the 14 informative sensors, normalised per
+operating condition (training statistics only). Inputs are 30-cycle sliding windows; the RUL target is capped at 125
+cycles~\cite{LI20181} in training and test. All models use early stopping on the validation engines; layer
+sizes and training settings are in the repository.
+
+We report RMSE and NASA score~\cite{4711414}, which punishes late predictions more than early ones, on the
+last test window per engine (official protocol). For the intervals we report coverage, the share of true
+values inside the interval, and the Winkler interval score~\cite{gneiting2007scoring}: the interval width plus
+a penalty proportional to the distance by which the interval misses the true RUL; lower is better. We compute
+both at 90\,\% on the last test window per engine.
+
+To choose the most reliable UQ method, we take the methods with correct coverage and pick the one with the best
+Winkler score~\cite{gneiting2007}. A method counts as calibrated on a subset if the coverage of its 90\,\%
+interval is within $\pm 0.05$ of 0.90. The most reliable method is calibrated on all subsets and has the lowest
+mean rank by Winkler score.
+
+For O3 we report the cost of the tuned policies on the decision engines and the paired difference $\Delta$
+between interval and point policy on the same engines, pooled over all four subsets. Each of the ten seeds draws
+a new engine split and new network initialisations. The 95\,\% confidence intervals (CIs) come from a bootstrap:
+we redraw the engines (not the windows) 2000 times with replacement within each seed and subset, and recompute
+the result each time. For $\Delta$, we redraw both validation and decision engines and tune $\tau$ again each time.
+
+% =====================================================================
+\section{Results}
+\label{sec:results}
+\subsection{Point Prediction (O1)}
+\begin{table}[!htb]
+  \centering\footnotesize\setlength{\tabcolsep}{3.5pt}
+  \caption{RMSE (first line) and NASA score (second line) on the test set, mean\,$\pm$\,std over
+    ten seeds; lower is better, best mean in bold. TCN and LSTM: deep ensemble of five networks.}
+  \label{tab:o1}
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    Model    & FD001                     & FD002                     & FD003                     & FD004                     \\
+    \midrule
+    LightGBM & \textbf{13.1}\,$\pm$\,0.7 & \textbf{14.1}\,$\pm$\,0.2 & \textbf{13.5}\,$\pm$\,0.9 & 15.5\,$\pm$\,0.4          \\
+             & \textbf{278}\,$\pm$\,53   & \textbf{828}\,$\pm$\,28   & \textbf{352}\,$\pm$\,77   & 1246\,$\pm$\,153          \\
+    \addlinespace
+    TCN      & 14.7\,$\pm$\,0.3          & 14.5\,$\pm$\,0.5          & 15.9\,$\pm$\,0.9          & 17.8\,$\pm$\,0.3          \\
+             & 385\,$\pm$\,46            & 902\,$\pm$\,84            & 751\,$\pm$\,228           & 1836\,$\pm$\,248          \\
+    \addlinespace
+    LSTM     & 14.4\,$\pm$\,0.8          & 14.4\,$\pm$\,0.4          & 14.2\,$\pm$\,1.0          & \textbf{15.3}\,$\pm$\,1.0 \\
+             & 457\,$\pm$\,154           & 1100\,$\pm$\,150          & 536\,$\pm$\,230           & \textbf{1138}\,$\pm$\,207 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+LightGBM has the lowest RMSE and NASA score on three of the four subsets (Table~\ref{tab:o1}). In RMSE,
+the LSTM is close behind and slightly better on FD004, but its NASA score is much worse on FD001 and FD002. The TCN is best on no subset. RMSE is in cycles,
+so typical errors are 13 to 18 cycles.
+
+With 50 instead of 30 cycles, the TCN improves to a mean RMSE of 14.4 (from 15.7); our O2 and O3 findings for the ensembles stay the same.
+\subsection{Uncertainty Quantification (O2)}
+\begin{table}[!htb]
+  \centering\footnotesize\setlength{\tabcolsep}{2.5pt}
+  \caption{90\,\% intervals on the test engines: lowest to highest coverage over the four subsets, and
+    mean Winkler score over the subsets (lower is better); each value is a mean over ten seeds.
+    $\dagger$: not calibrated on at least one subset (coverage outside 0.85--0.95). Bold: most reliable
+    method per network.}
+  \label{tab:o2}
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+                     & \multicolumn{2}{c}{TCN} & \multicolumn{2}{c}{LSTM}                                          \\
+    \cmidrule(lr){2-3}\cmidrule(l){4-5}
+    Method           & Coverage                & Winkler                  & Coverage               & Winkler       \\
+    \midrule
+    Single network   & 0.884--0.946            & 66.9                     & 0.840--0.917$^\dagger$ & 64.6          \\
+    Deep ensemble    & 0.903--0.963$^\dagger$  & 64.6                     & 0.895--0.928           & \textbf{60.4} \\
+    MC dropout       & 0.919--0.967$^\dagger$  & 69.0                     & 0.889--0.938           & 63.8          \\
+    Split conformal  & 0.875--0.929            & 72.4                     & 0.883--0.929           & 68.3          \\
+    Norm.\ conformal & 0.860--0.932            & \textbf{64.6}            & 0.880--0.919           & 60.7          \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+The most reliable intervals of both networks come from a deep ensemble: with a conformal step for the TCN,
+without it for the LSTM (Table~\ref{tab:o2}).
+
+For the TCN, the plain ensemble and normalised conformal prediction have the same mean Winkler score (64.6), but
+the plain ensemble covers too much on FD002 (0.963) and does not qualify. The conformal step corrects this
+by narrowing the intervals. The LSTM ensemble is already calibrated on all subsets, so the conformal
+step brings no gain (60.7 against 60.4).
+
+The other methods score worse for both networks. Split conformal has the worst score: its coverage is good,
+but its width is constant, whether a prediction is easy or hard.
+
+For LightGBM, split conformal is the most reliable method (Winkler score 63.6), while the
+quantile intervals are much wider and score worst of all methods (80.1). Conformalising them (CQR) corrects the
+coverage on FD004 (0.839 to 0.851) but hardly improves the score.
+
+
+
+\subsection{Maintenance Decision (O3)}
+\begin{table*}[!tb]
+  \centering\small
+  \caption{Maintenance cost on the decision engines of all four subsets (106 per seed, each subset
+    with its own models and tuned $\tau$), by cost ratio $c_\mathrm{late}/c_\mathrm{early}$, mean
+    over ten seeds. Per model, first row: cost per engine of the point
+    policy, in cycles of unused life. Below: $\Delta$, cost of the 90\,\% interval policy minus
+    cost of the point policy of the same method on the same engines [95\,\% CI]; negative means the
+    interval policy is cheaper. Bold: 95\,\% CI excludes 0.}
+  \label{tab:o3}
+  \begin{tabular}{@{}lccc@{}}
+    \toprule
+    Policy                                                    & 10                               & 50                               & 100                              \\
+    \midrule
+    TCN: point (ensemble mean)                                & 5.9                              & 9.1                              & 11.1                             \\
+    \midrule
+    $\Delta$ deep ensemble                                    & $\mathbf{1.1}$ [$0.8$, $1.8$]    & $0.8$ [$-0.2$, $1.9$]            & $0.2$ [$-1.4$, $1.9$]            \\
+    $\Delta$ MC dropout (own point policy)                    & $\mathbf{0.7}$ [$0.3$, $1.3$]    & $0.5$ [$-0.7$, $1.5$]            & $0.1$ [$-1.5$, $2.2$]            \\
+    $\Delta$ normalised conformal                             & $\mathbf{0.8}$ [$0.5$, $1.4$]    & $0.1$ [$-0.7$, $1.3$]            & $-0.4$ [$-2.0$, $1.2$]           \\
+    $\Delta$ split conformal (sanity check; own point policy) & $-0.1$ [$-0.2$, $0.1$]           & $0.3$ [$-0.7$, $0.5$]            & $0.0$ [$-1.0$, $0.8$]            \\
+    \midrule
+    LSTM: point (ensemble mean)                               & 5.8                              & 9.1                              & 11.2                             \\
+    $\Delta$ deep ensemble                                    & $\mathbf{0.8}$ [$0.4$, $1.5$]    & $-0.5$ [$-1.1$, $0.9$]           & $-1.0$ [$-2.5$, $0.8$]           \\
+    \midrule
+    LightGBM: point                                           & 6.7                              & 12.7                             & 14.3                             \\
+    $\Delta$ quantile intervals                               & $\mathbf{-0.7}$ [$-1.4$, $-0.2$] & $\mathbf{-4.3}$ [$-5.2$, $-2.9$] & $\mathbf{-4.6}$ [$-7.6$, $-3.4$] \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+Only the LightGBM quantile intervals make maintenance cheaper; the more reliable intervals of the networks do
+not (Table~\ref{tab:o3}). We call a difference clear if its 95\,\% CI excludes 0.
+
+For the networks, acting on the deep ensemble intervals is clearly more expensive at ratio 10: more engines
+fail, while the unused life stays about the same. At ratios 50 and 100 there is no clear difference: at
+ratio 50, fewer failures come with more unused life. A higher interval level does not help the ensembles: at ratio 50, the 95\,\% lower bound is not
+cheaper ($\Delta=2.0$ [0.9, 3.2] for the TCN, 0.0 [$-0.5$, 1.6] for the LSTM), and the 99\,\% lower bound is clearly
+more expensive ($\Delta=8.3$ [7.1, 9.8] and 2.1 [0.8, 3.2]). Split conformal passes the sanity check.
+
+The LightGBM quantile intervals clearly reduce cost at all three ratios, despite the worst Winkler score on the test engines.
+At ratio 50, cost falls by a third (from 12.7 to 8.4), with fewer failures (9.2 to 3.4\,\% of engines) and less
+unused life (8.1 to 6.7 cycles per engine, counting failed engines as 0). Part of this gain comes from a weak starting point, as
+the LightGBM point policy is the most expensive one at every ratio. A good Winkler score therefore does not
+guarantee cheaper maintenance, and a poor one does not rule it out.
+
+% =====================================================================
+\section{Discussion}
+\ph{Answer both research questions: which UQ method is most reliable, and does acting on intervals cost less?
+  Why do reliable intervals not save money (possible reason, not proven: the tuned $\tau$ already gives the point policy a
+  safety margin)? Why do the LightGBM intervals help (weak point policy, separately trained quantile models)?
+  Compare with Lee and Mitici (29.3\,\% saving, but against replacement at the mean predicted RUL). No new results here.}
+
+\paragraph{Limitations.} With only 15 validation and 15 decision engines per seed on FD001 and FD003,
+costs are noisy, so our main result pools all subsets. As windows of the same engine are correlated, the
+conformal coverage guarantee holds only approximately.
+
+% =====================================================================
+\section{Reproducibility \& Deployment}
+Code: \url{https://github.com/Tomeista/tessa-sensors} (pinned dependencies, fixed seeds);
+the public C-MAPSS data is fetched by a script and checked against SHA-256 hashes. One command per
+model repeats its runs (ten seeds, $\tau$ searched from $-300$; see the README), with small numerical
+differences between machines; tables, CIs and figures are rebuilt from the saved
+predictions without retraining. The TCN ensemble with normalised conformal intervals is served via
+FastAPI in Docker: the sensor history of one engine in, the RUL, a 90, 95 or 99\,\% interval and
+$\sigma$ out.
+
+% =====================================================================
+\section{Conclusion}
+Deep ensembles give the most reliable intervals, but not clearly cheaper maintenance than a point policy tuned in the same way. Only the LightGBM quantile intervals reduced cost, despite the worst interval score on the test engines. UQ methods for maintenance should therefore also be compared by decision cost. Future work: real sensor data, and monitoring coverage on new engines to recalibrate the conformal step without retraining.
+
+% =====================================================================
+\section{AI Usage Statement}
+Claude (Anthropic) was used to draw the TikZ figure from our description, text generation in Sec. \ref{sec:results} and \ref{sec:eval} and to proofread
+this paper (Claude Opus 5.5). We checked all content
+and are responsible for it.
+
+  % =====================================================================
+  {\small
+    \bibliographystyle{compact}
+    \bibliography{refs}
+  }
+
+\end{document}
